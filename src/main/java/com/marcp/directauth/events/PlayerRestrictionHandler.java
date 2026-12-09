@@ -25,7 +25,7 @@ import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerXpEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
-import net.neoforged.neoforge.event.tick.EntityTickEvent;
+import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 import java.util.ArrayList;
@@ -99,7 +99,7 @@ public class PlayerRestrictionHandler {
 
     // --- 1. Movimiento y Tick ---
     @SubscribeEvent
-    public void onEntityTick(EntityTickEvent.Post event) {
+    public void onPlayerTick(PlayerTickEvent.Post event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             
             if (isNotAuth(player)) {
@@ -123,8 +123,7 @@ public class PlayerRestrictionHandler {
                 }
                 
                 // Removed player.clearFire() as fire ticks will be restored on authentication.
-            } 
-            else if (anchorPositions.containsKey(player.getUUID())) {
+            } else if (!anchorPositions.isEmpty()) {
                 anchorPositions.remove(player.getUUID());
             }
         }
@@ -132,7 +131,7 @@ public class PlayerRestrictionHandler {
 
     /**
      * Timeout y recordatorio de todos los jugadores en la jaula, con el tick del servidor: un
-     * jugador muerto sale del nivel tras la animación de muerte y deja de recibir EntityTickEvent
+     * jugador muerto sale del nivel tras la animación de muerte y deja de recibir PlayerTickEvent
      * hasta que pulsa "Reaparecer", y aun así tiene que expulsarse (si no, cualquiera podría
      * quedarse en la pantalla de muerte de una cuenta ajena).
      */
