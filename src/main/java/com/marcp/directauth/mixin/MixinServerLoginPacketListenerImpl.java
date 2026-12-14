@@ -133,7 +133,9 @@ public abstract class MixinServerLoginPacketListenerImpl {
             return profile;
         }
         UserData data = DirectAuth.getLoginManager().peekPreLoadedData(this.requestedUsername);
-        if (data == null || data.getAccountUUID() == null) return profile;
+        // Premium: Mojang lo confirma abajo, así que puede entrar ya con la UUID que eligió en /online
+        String joinUUID = data == null ? null : data.getJoinUUID();
+        if (joinUUID == null) return profile;
         if (data.isPremium()
                 ? !fromMojang || !profile.getId().toString().equalsIgnoreCase(data.getOnlineUUID())
                 : this.state != ServerLoginPacketListenerImpl.State.HELLO) {
@@ -142,10 +144,10 @@ public abstract class MixinServerLoginPacketListenerImpl {
 
         UUID accountUUID;
         try {
-            accountUUID = UUID.fromString(data.getAccountUUID());
+            accountUUID = UUID.fromString(joinUUID);
         } catch (IllegalArgumentException e) {
             // Solo si se editó la DB a mano. ConnectionHandler no lo deja entrar con otra UUID.
-            DirectAuth.LOGGER.error("DirectAuth: Invalid UUID '{}' for account {}", data.getAccountUUID(), data.getUsername());
+            DirectAuth.LOGGER.error("DirectAuth: Invalid UUID '{}' for account {}", joinUUID, data.getUsername());
             return profile;
         }
         if (accountUUID.equals(profile.getId())) return profile;

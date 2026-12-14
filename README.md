@@ -62,7 +62,7 @@ A player's inventory, position, advancements and mod data are saved under their 
 * the account was made premium with DirectAuth 1.3.0 or older, which moved it to the Mojang UUID;
 * a player changed their name, which changes their offline UUID.
 
-When a player uses `/online` and their Minecraft account already has a player saved in the world, DirectAuth asks which one they want to keep; choosing their Minecraft account's player asks them to rejoin with it. An admin can fix any account with `/directauth uuid <user> mojang`, `offline` (the offline UUID of the name exactly as you type it) or a UUID. Nothing is moved or deleted, so it can always be undone: the account just loads the player saved under its new UUID from its next join, and connected players of that account are asked to rejoin.
+When a player uses `/online` and their Minecraft account already has a player saved in the world, DirectAuth asks which one they want to keep; choosing their Minecraft account's player asks them to rejoin with it, and it is only loaded once Mojang confirms they own that account. An admin can fix any account with `/directauth uuid <user> mojang`, `offline` (the offline UUID of the name exactly as you type it) or a UUID. Nothing is moved or deleted, so it can always be undone: the account just loads the player saved under its new UUID from its next join, and connected players of that account are asked to rejoin.
 
 ## Installation
 

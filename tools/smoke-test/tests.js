@@ -568,7 +568,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
   })
 
   await test('database: a fresh database gets the current schema and no backup', async () => {
-    T.assert(T.schemaVersion() === 2, `user_version ${T.schemaVersion()}`)
+    T.assert(T.schemaVersion() === 3, `user_version ${T.schemaVersion()}`)
     T.assert(T.dbBackups().length === 0, `unexpected backups: ${T.dbBackups()}`)
   })
 
@@ -765,22 +765,46 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     let u = T.user('Dinnerbone')
     T.assert(u.isPremium === 1 && u.onlineUUID === DB_ON && u.playerUUID === DB_OFF, `current: ${JSON.stringify(u)}`)
 
+    // Quien no es el dueño de la cuenta de Minecraft elige su jugador: queda pendiente de que
+    // Mojang lo confirme, no lo consigue, y si un admin le quita el Modo Online se borra
     await adminCmd('/directauth online Dinnerbone false', T.re(L.msgAdminPremiumUpdated), 10000)
-    T.send(o, `/online ${PW}`)
-    await T.expect(o, T.re(L.msgOnlineChoice), 15000)
-    // Juega ahora con otra UUID: vuelve a entrar para no seguir con el jugador que deja
-    T.send(o, '/directauth confirm mojang')
-    await T.expectKick(o, L.msgOnlineMojangPlayerKick, 10000)
+    const chooseMojang = async (bot) => {
+      T.send(bot, `/online ${PW}`)
+      await T.expect(bot, T.re(L.msgOnlineChoice), 15000)
+      T.send(bot, '/directauth confirm mojang')
+      await T.expectKick(bot, L.msgOnlineMojangPlayerKick, 10000)
+      await T.waitGone('Dinnerbone')
+    }
+    await chooseMojang(o)
     u = T.user('Dinnerbone')
-    T.assert(u.isPremium === 1 && u.onlineUUID === DB_ON && u.playerUUID === DB_ON, `mojang: ${JSON.stringify(u)}`)
-    await T.waitGone('Dinnerbone')
+    T.assert(u.isPremium === 1 && u.onlineUUID === DB_ON && u.playerUUID === DB_OFF && u.pendingPlayerUUID === DB_ON, `pending: ${JSON.stringify(u)}`)
+    const info = await T.rcon('directauth uuid Dinnerbone')
+    T.assert(T.re(L.msgUuidPending).test(info), `info: ${JSON.stringify(info)}`)
+    const impostor = await T.join('Dinnerbone', '127.0.0.47')
+    await T.sleep(500)
+    T.assert(!impostor.spawned, 'joined a premium account without Mojang')
+    await adminCmd('/directauth online Dinnerbone false', T.re(L.msgAdminPremiumUpdated), 10000)
+    u = T.user('Dinnerbone')
+    T.assert(u.isPremium === 0 && u.playerUUID === DB_OFF && u.pendingPlayerUUID === null, `after disable: ${JSON.stringify(u)}`)
+    await T.sleep(1100) // loginCooldownMs
+    const again = await login('Dinnerbone', '127.0.0.47')
+    T.assert(again._client.uuid === DB_OFF, `impostor joined as ${again._client.uuid}`)
+    T.assert(await T.countItem('Dinnerbone', 'minecraft:gold_ingot') === 0, 'impostor got the Mojang player')
 
+    // El dueño: elige, vuelve a entrar con Mojang y ya juega con ese jugador
+    await chooseMojang(again)
     await T.premium('Dinnerbone', DB_ON)
     const p = await joinOk('Dinnerbone', '127.0.0.48')
     await T.expect(p, L.msgAutoLogin)
     T.notPremium('Dinnerbone')
     T.assert(p._client.uuid === DB_ON, `joined as ${p._client.uuid}`)
     T.assert(await T.countItem('Dinnerbone', 'minecraft:gold_ingot') === 5, `inventory: ${await T.countItem('Dinnerbone', 'minecraft:gold_ingot')}`)
+    await T.sleep(300)
+    u = T.user('Dinnerbone')
+    T.assert(u.playerUUID === DB_ON && u.pendingPlayerUUID === null, `applied: ${JSON.stringify(u)}`)
+    // Ya es suya: sigue con ella aunque le quiten el Modo Online
+    await adminCmd('/directauth online Dinnerbone false', T.re(L.msgAdminPremiumUpdated), 10000)
+    T.assert(T.user('Dinnerbone').playerUUID === DB_ON, `kept: ${JSON.stringify(T.user('Dinnerbone'))}`)
   })
 
   // ========== Config ==========

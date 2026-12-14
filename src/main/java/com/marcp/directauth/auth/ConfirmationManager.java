@@ -63,7 +63,7 @@ public class ConfirmationManager {
             if (pending.options.containsKey(CONFIRM)) {
                 player.sendSystemMessage(Component.literal(lang.msgConfirmRequest));
             } else {
-                String choices = pending.options.keySet().stream().map(o -> "/directauth confirm " + o).collect(Collectors.joining(", "));
+                String choices = pending.options.keySet().stream().map(o -> LangConfig.format(lang.msgConfirmOption, o)).collect(Collectors.joining("§c, "));
                 player.sendSystemMessage(Component.literal(LangConfig.format(lang.errChooseOption, choices)));
             }
             return;

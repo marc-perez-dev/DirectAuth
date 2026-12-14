@@ -105,7 +105,8 @@ public class ConnectionHandler {
         // El login tiene que haberle dado la UUID de la cuenta (MixinServerLoginPacketListenerImpl).
         // Si no (sus datos se descartaron a mitad del login), las mods lo tratarían como un jugador
         // nuevo con esa otra UUID: mejor que vuelva a entrar.
-        String accountUUID = userData != null ? userData.getAccountUUID() : null;
+        // (Una cuenta premium ya está confirmada por Mojang aquí: entra con la UUID pendiente si la hay)
+        String accountUUID = userData != null ? userData.getJoinUUID() : null;
         if (accountUUID != null && !accountUUID.equalsIgnoreCase(player.getStringUUID())
                 && !player.getServer().usesAuthentication() && !player.getServer().isSingleplayerOwner(player.getGameProfile())) {
             DirectAuth.LOGGER.warn("DirectAuth: {} joined as {} instead of the account's UUID {}; disconnecting", player.getGameProfile().getName(), player.getStringUUID(), accountUUID);
@@ -114,6 +115,15 @@ public class ConnectionHandler {
         }
 
         if (premium) {
+            String pending = userData.getPendingPlayerUUID();
+            if (pending != null && pending.equalsIgnoreCase(player.getStringUUID())) {
+                // El dueño de la cuenta de Minecraft confirmó la elección de /online. Si no se
+                // guarda, la próxima entrada con Mojang lo vuelve a intentar.
+                DirectAuth.getDatabase().applyPendingPlayerUUIDAsync(userData.getUsername(), pending).exceptionally(error -> {
+                    DirectAuth.LOGGER.error("DirectAuth: Could not save the UUID chosen by {}", userData.getUsername(), error);
+                    return false;
+                });
+            }
             DirectAuth.getLoginManager().setAuthenticated(player, true);
             player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgAutoLogin));
             isAuthenticated = true;

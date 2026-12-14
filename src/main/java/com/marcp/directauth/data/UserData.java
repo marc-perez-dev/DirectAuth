@@ -11,6 +11,10 @@ public class UserData {
     // null = la que da el login: la offline de su nombre, o la de Mojang en las cuentas que
     // activaron el Modo Online antes de 1.3.1 (entonces sus datos se migraban a esa UUID).
     private String playerUUID;
+    // UUID que eligió en /online (el jugador de su cuenta de Minecraft) y que solo pasa a ser
+    // playerUUID cuando Mojang confirma al dueño al entrar. Hasta entonces, quien hizo /online sin
+    // ser el dueño no consigue nada: si un admin le quita el Modo Online, se borra.
+    private String pendingPlayerUUID;
     
     // Constructor para nuevos usuarios
     public UserData(String username, String passwordHash) {
@@ -26,6 +30,7 @@ public class UserData {
     public boolean isPremium() { return isPremium; }
     public String getOnlineUUID() { return onlineUUID; }
     public String getPlayerUUID() { return playerUUID; }
+    public String getPendingPlayerUUID() { return pendingPlayerUUID; }
 
     /** UUID con la que juega la cuenta, o null si es la que da el login offline de su nombre. */
     public String getAccountUUID() {
@@ -37,4 +42,14 @@ public class UserData {
     public void setPremium(boolean premium) { this.isPremium = premium; }
     public void setOnlineUUID(String uuid) { this.onlineUUID = uuid; }
     public void setPlayerUUID(String uuid) { this.playerUUID = uuid; }
+    public void setPendingPlayerUUID(String uuid) { this.pendingPlayerUUID = uuid; }
+
+    /**
+     * UUID con la que entra la cuenta cuando Mojang ha confirmado a su dueño (o, si no es premium,
+     * con su contraseña): la elegida en /online si aún está pendiente, si no {@link #getAccountUUID()}.
+     */
+    public String getJoinUUID() {
+        if (isPremium && pendingPlayerUUID != null) return pendingPlayerUUID;
+        return getAccountUUID();
+    }
 }
