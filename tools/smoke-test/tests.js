@@ -706,6 +706,84 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await login('BadUuid', '127.0.0.46')
   })
 
+  // ========== UUID de la cuenta (/directauth uuid, elección en /online) ==========
+  const DB_ON = '61699b2e-d327-4a01-9f1e-0ea8c3f06bc6' // Dinnerbone
+  const DB_OFF = T.offlineUUID('Dinnerbone')
+
+  await test('uuid: admin shows the UUIDs and switches an account to its Mojang player and back, moving nothing', async () => {
+    await T.rcon('kill @e[type=item]')
+    const b = await register('Dinnerbone', '127.0.0.47')
+    let out = await T.rcon('directauth uuid Dinnerbone')
+    T.assert(out.includes(DB_OFF) && out.includes(DB_ON) && T.re(L.msgUuidPlaysWithLogin).test(out), `info: ${JSON.stringify(out)}`)
+
+    // A la de Mojang, que aún no tiene jugador: aviso, y quien estaba conectado vuelve a entrar
+    const a = await admin()
+    T.send(a, '/directauth uuid Dinnerbone mojang')
+    await T.expect(a, T.re(L.msgAdminUuidSet), 15000)
+    await T.expect(a, T.re(L.msgAdminUuidNoData))
+    await T.expectKick(b, L.msgAdminUuidKick)
+    T.assert(T.user('Dinnerbone').playerUUID === DB_ON, `db: ${JSON.stringify(T.user('Dinnerbone'))}`)
+    const m = await login('Dinnerbone', '127.0.0.47')
+    T.assert(m._client.uuid === DB_ON, `joined as ${m._client.uuid}`)
+    await T.rcon('give Dinnerbone minecraft:gold_ingot 5')
+    await T.sleep(300)
+    await T.quit(m)
+    await T.waitGone('Dinnerbone')
+
+    // De vuelta a la offline, que sí tiene jugador (sin aviso); el de Mojang se queda guardado
+    out = await T.rcon('directauth uuid Dinnerbone offline')
+    T.assert(T.re(L.msgAdminUuidSet).test(out) && !T.re(L.msgAdminUuidNoData).test(out), `offline: ${JSON.stringify(out)}`)
+    await T.sleep(1100) // loginCooldownMs desde el /login anterior
+    const o = await login('Dinnerbone', '127.0.0.47')
+    T.assert(o._client.uuid === DB_OFF, `joined as ${o._client.uuid}`)
+    T.assert(await T.countItem('Dinnerbone', 'minecraft:gold_ingot') === 0, 'gold followed the UUID change')
+    T.assert(exists(`playerdata/${DB_ON}.dat`), 'Mojang player file gone')
+    out = await T.rcon('directauth uuid Dinnerbone offline')
+    T.assert(T.re(L.msgAdminUuidUnchanged).test(out), `unchanged: ${JSON.stringify(out)}`)
+    out = await T.rcon('directauth uuid Dinnerbone')
+    T.assert(out.includes(`Plays with: ${DB_OFF}`) && (out.match(/player saved on/g) || []).length === 2, `info: ${JSON.stringify(out)}`)
+
+    // Errores: UUID mal escrita, UUID de otra cuenta, cuenta inexistente
+    out = await T.rcon('directauth uuid Dinnerbone 1-2-3-4-5')
+    T.assert(T.re(L.errAdminUuidInvalid).test(out), `invalid: ${JSON.stringify(out)}`)
+    out = await T.rcon(`directauth uuid jeb_ ${DB_OFF.toUpperCase()}`)
+    T.assert(T.re(L.errAdminUuidInUse).test(out) && T.user('jeb_').playerUUID !== DB_OFF, `in use: ${JSON.stringify(out)}`)
+    out = await T.rcon('directauth uuid NoSuchUser3 offline')
+    T.assert(T.re(L.errAdminUserNotFound).test(out), `not found: ${JSON.stringify(out)}`)
+    T.assert(T.user('Dinnerbone').playerUUID === DB_OFF, `db: ${JSON.stringify(T.user('Dinnerbone'))}`)
+  })
+
+  await test('uuid: /online lets the player choose the player their Minecraft account has in the world', async () => {
+    const o = await login('Dinnerbone', '127.0.0.47')
+    T.send(o, `/online ${PW}`)
+    await T.expect(o, T.re(L.msgOnlineChoice), 15000)
+    T.assert(T.user('Dinnerbone').isPremium === 0, 'enabled before choosing')
+    T.send(o, '/directauth confirm')
+    await T.expect(o, T.re(L.errChooseOption))
+    T.send(o, '/directauth confirm current')
+    await T.expect(o, L.msgPremiumEnabled, 10000)
+    await T.expectConnected(o, 300)
+    let u = T.user('Dinnerbone')
+    T.assert(u.isPremium === 1 && u.onlineUUID === DB_ON && u.playerUUID === DB_OFF, `current: ${JSON.stringify(u)}`)
+
+    await adminCmd('/directauth online Dinnerbone false', T.re(L.msgAdminPremiumUpdated), 10000)
+    T.send(o, `/online ${PW}`)
+    await T.expect(o, T.re(L.msgOnlineChoice), 15000)
+    // Juega ahora con otra UUID: vuelve a entrar para no seguir con el jugador que deja
+    T.send(o, '/directauth confirm mojang')
+    await T.expectKick(o, L.msgOnlineMojangPlayerKick, 10000)
+    u = T.user('Dinnerbone')
+    T.assert(u.isPremium === 1 && u.onlineUUID === DB_ON && u.playerUUID === DB_ON, `mojang: ${JSON.stringify(u)}`)
+    await T.waitGone('Dinnerbone')
+
+    await T.premium('Dinnerbone', DB_ON)
+    const p = await joinOk('Dinnerbone', '127.0.0.48')
+    await T.expect(p, L.msgAutoLogin)
+    T.notPremium('Dinnerbone')
+    T.assert(p._client.uuid === DB_ON, `joined as ${p._client.uuid}`)
+    T.assert(await T.countItem('Dinnerbone', 'minecraft:gold_ingot') === 5, `inventory: ${await T.countItem('Dinnerbone', 'minecraft:gold_ingot')}`)
+  })
+
   // ========== Config ==========
   await test('config: malformed JSON on reload keeps old settings and file', async () => {
     const cfgPath = path.join(T.CFG_DIR, 'DirectAuth-config.json')
