@@ -114,6 +114,9 @@ public class LangConfig {
     public String msgOnlineMojangPlayerKick = "§a✓ Online Mode enabled.\n§eRejoin to play with your Minecraft account's player.";
     public String errOnlineUuidInUse = "§cYour Minecraft account's player is already used by the account %s. Ask an administrator.";
     public String errChooseOption = "§cChoose an option: %s";
+    public String msgUuidCaseNote = "(if they join with the name exactly as you typed it)";
+    public String msgConfirmOption = "§6/directauth confirm %s";
+    public String msgUuidPending = "§7From their next join verified by Mojang: §f%s §7(chosen in /online)";
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
@@ -265,6 +268,9 @@ public class LangConfig {
             msgOnlineMojangPlayerKick = "§a✓ Modo Online activado.\n§eVuelve a entrar para jugar con el jugador de tu cuenta de Minecraft.";
             errOnlineUuidInUse = "§cEl jugador de tu cuenta de Minecraft ya lo usa la cuenta %s. Pide ayuda a un administrador.";
             errChooseOption = "§cElige una opción: %s";
+            msgUuidCaseNote = "(si entra con el nombre exactamente como lo has escrito)";
+            msgConfirmOption = "§6/directauth confirm %s";
+            msgUuidPending = "§7Desde su próxima entrada verificada por Mojang: §f%s §7(elegida en /online)";
 
             // --- Session Messages ---
             msgSessionRestored = "§aBienvenido de nuevo. Sesión restaurada automáticamente.";

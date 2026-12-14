@@ -106,6 +106,9 @@ public final class UuidCommand {
         } else {
             send(source, lang.msgUuidPlaysWithLogin, null);
         }
+        if (user != null && user.getPendingPlayerUUID() != null) {
+            send(source, LangConfig.format(lang.msgUuidPending, user.getPendingPlayerUUID()), user.getPendingPlayerUUID());
+        }
 
         String offline = offlineUUID(username);
         send(source, LangConfig.format(lang.msgUuidOffline, username, offline, savedText(server, offline)), offline);
@@ -136,6 +139,14 @@ public final class UuidCommand {
 
     // --- Cambiar ---
 
+    /** Jugador conectado y autenticado con la cuenta (cualquier variante de mayúsculas), o null. */
+    private static ServerPlayer authenticatedPlayerOf(MinecraftServer server, String username) {
+        for (ServerPlayer player : AuthTasks.playersOfAccount(server, username)) {
+            if (DirectAuth.getLoginManager().isAuthenticated(player)) return player;
+        }
+        return null;
+    }
+
     private static int set(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
         String username = StringArgumentType.getString(context, "user");
@@ -159,7 +170,9 @@ public final class UuidCommand {
             if (fixedUUID != null) {
                 apply(source, username, user, fixedUUID);
             } else if (target.equalsIgnoreCase(OFFLINE)) {
-                apply(source, username, user, offlineUUID(username));
+                // Con las mayúsculas con las que entra, si está conectado
+                ServerPlayer player = authenticatedPlayerOf(source.getServer(), username);
+                apply(source, username, user, offlineUUID(player != null ? player.getGameProfile().getName() : username));
             } else {
                 resolveMojang(source, username, user, uuid -> apply(source, username, user, uuid));
             }
@@ -182,8 +195,12 @@ public final class UuidCommand {
     private static void apply(CommandSourceStack source, String username, UserData user, String uuid) {
         LangConfig lang = lang();
         MinecraftServer server = source.getServer();
-        String previous = user.getAccountUUID();
-        if (uuid.equalsIgnoreCase(previous)) {
+        // La UUID con la que juega ahora: si no la tiene guardada, la del jugador conectado (depende
+        // de las mayúsculas con las que entra) o, si no, la offline del nombre escrito
+        ServerPlayer connected = authenticatedPlayerOf(server, username);
+        String previous = user.getAccountUUID() != null ? user.getAccountUUID()
+            : connected != null ? connected.getStringUUID() : null;
+        if (uuid.equalsIgnoreCase(previous) && user.getPendingPlayerUUID() == null) {
             source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdminUuidUnchanged, username, uuid)), false);
             return;
         }
@@ -206,15 +223,19 @@ public final class UuidCommand {
                 return;
             }
 
-            // Quien esté conectado con la cuenta juega con la UUID anterior: que vuelva a entrar.
-            // Lo que guarde al salir se queda bajo esa UUID. Una entrada a medias tampoco debe
-            // usar la cuenta pre-cargada con la UUID anterior.
-            AuthTasks.revokeAccountAccess(server, username, null, lang.msgAdminUuidKick);
+            // Quien esté conectado con la cuenta con otra UUID: que vuelva a entrar. Lo que guarde
+            // al salir se queda bajo esa UUID. Una entrada a medias tampoco debe usar la cuenta
+            // pre-cargada con la UUID anterior.
+            ServerPlayer keep = null;
+            for (ServerPlayer player : AuthTasks.playersOfAccount(server, username)) {
+                if (player.getStringUUID().equalsIgnoreCase(uuid)) keep = player;
+            }
+            AuthTasks.revokeAccountAccess(server, username, keep, lang.msgAdminUuidKick);
             DirectAuth.getLoginManager().getAndRemovePreLoadedData(username);
 
             source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdminUuidSet, username, uuid)), true);
             if (PlayerFiles.lastSaved(server, uuid) == null) {
-                String back = previous != null ? previous : offlineUUID(username);
+                String back = previous != null ? previous : offlineUUID(username) + " " + lang.msgUuidCaseNote;
                 source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdminUuidNoData, uuid, username, back)), false);
             }
         });
