@@ -35,7 +35,7 @@ public class DatabaseManager {
      * Súbela con cada cambio de esquema: al arrancar con una base de datos de una versión
      * anterior se guarda antes una copia automática (ver {@link #backupBeforeUpgrade}).
      */
-    private static final int SCHEMA_VERSION = 2;
+    private static final int SCHEMA_VERSION = 3;
     private static final DateTimeFormatter BACKUP_TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
 
     private final Path dbPath;
@@ -108,7 +108,8 @@ public class DatabaseManager {
                         "onlineUUID TEXT, " +
                         "registrationIp TEXT, " + // Nueva columna
                         "offlineUUID TEXT, " +
-                        "playerUUID TEXT" +
+                        "playerUUID TEXT, " +
+                        "pendingPlayerUUID TEXT" +
                         ");");
 
                 // MIGRACIÓN PARA SERVIDORES ANTIGUOS
@@ -132,6 +133,14 @@ public class DatabaseManager {
                 try {
                     stmt.execute("ALTER TABLE users ADD COLUMN playerUUID TEXT;");
                     LOGGER.info("DirectAuth: Database updated (playerUUID column added).");
+                } catch (SQLException ignored) {
+                    // La columna ya existe, no hacemos nada.
+                }
+
+                // UUID elegida en /online pendiente de que Mojang confirme al dueño (ver UserData)
+                try {
+                    stmt.execute("ALTER TABLE users ADD COLUMN pendingPlayerUUID TEXT;");
+                    LOGGER.info("DirectAuth: Database updated (pendingPlayerUUID column added).");
                 } catch (SQLException ignored) {
                     // La columna ya existe, no hacemos nada.
                 }
@@ -246,7 +255,7 @@ public class DatabaseManager {
      */
     public CompletableFuture<Boolean> setOnlineModeAsync(String username, boolean premium, String onlineUUID, String playerUUID) {
         return submit(() -> {
-            String sql = "UPDATE users SET isPremium = ?, onlineUUID = ?, offlineUUID = NULL, playerUUID = ? WHERE " + KEY_MATCH;
+            String sql = "UPDATE users SET isPremium = ?, onlineUUID = ?, offlineUUID = NULL, playerUUID = ?, pendingPlayerUUID = NULL WHERE " + KEY_MATCH;
             try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
                 pstmt.setInt(1, premium ? 1 : 0);
                 pstmt.setString(2, onlineUUID);
@@ -306,7 +315,7 @@ public class DatabaseManager {
         return submit(() -> {
             String usedBy = accountPlayingWith(playerUUID, username);
             if (usedBy != null) return new UuidChangeResult(UuidChange.IN_USE, usedBy);
-            String sql = "UPDATE users SET playerUUID = ?, offlineUUID = NULL WHERE " + KEY_MATCH;
+            String sql = "UPDATE users SET playerUUID = ?, offlineUUID = NULL, pendingPlayerUUID = NULL WHERE " + KEY_MATCH;
             try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
                 pstmt.setString(1, playerUUID);
                 bindKey(pstmt, 2, username);
@@ -316,21 +325,39 @@ public class DatabaseManager {
     }
 
     /**
-     * Activa el Modo Online con la UUID que eligió el jugador en /online, solo si la cuenta sigue
-     * sin él y ninguna otra cuenta juega con esa UUID.
+     * Activa el Modo Online tras la elección del jugador en /online, solo si la cuenta sigue sin él
+     * y ninguna otra cuenta juega con la UUID elegida.
+     * @param pendingPlayerUUID la UUID elegida si cambia (se aplica al entrar con Mojang), o null.
      */
-    public CompletableFuture<UuidChangeResult> enableOnlineModeAsync(String username, String onlineUUID, String playerUUID) {
+    public CompletableFuture<UuidChangeResult> enableOnlineModeAsync(String username, String onlineUUID, String playerUUID, String pendingPlayerUUID) {
         return submit(() -> {
-            String usedBy = accountPlayingWith(playerUUID, username);
+            String usedBy = accountPlayingWith(pendingPlayerUUID != null ? pendingPlayerUUID : playerUUID, username);
             if (usedBy != null) return new UuidChangeResult(UuidChange.IN_USE, usedBy);
-            String sql = "UPDATE users SET isPremium = 1, onlineUUID = ?, offlineUUID = NULL, playerUUID = ? WHERE " + KEY_MATCH + " AND isPremium = 0";
+            String sql = "UPDATE users SET isPremium = 1, onlineUUID = ?, offlineUUID = NULL, playerUUID = ?, pendingPlayerUUID = ? WHERE " + KEY_MATCH + " AND isPremium = 0";
             try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
                 pstmt.setString(1, onlineUUID);
                 pstmt.setString(2, playerUUID);
-                bindKey(pstmt, 3, username);
+                pstmt.setString(3, pendingPlayerUUID);
+                bindKey(pstmt, 4, username);
                 if (pstmt.executeUpdate() > 0) return new UuidChangeResult(UuidChange.UPDATED, null);
             }
             return new UuidChangeResult(userExists(username) ? UuidChange.ALREADY_PREMIUM : UuidChange.NOT_FOUND, null);
+        });
+    }
+
+    /**
+     * Mojang confirmó al dueño de la cuenta y entró con la UUID pendiente: pasa a ser la suya.
+     * @return true si seguía pendiente (y la cuenta en Modo Online).
+     */
+    public CompletableFuture<Boolean> applyPendingPlayerUUIDAsync(String username, String pendingPlayerUUID) {
+        return submit(() -> {
+            String sql = "UPDATE users SET playerUUID = pendingPlayerUUID, pendingPlayerUUID = NULL WHERE " + KEY_MATCH
+                    + " AND isPremium = 1 AND pendingPlayerUUID = ?";
+            try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+                int i = bindKey(pstmt, 1, username);
+                pstmt.setString(i, pendingPlayerUUID);
+                return pstmt.executeUpdate() > 0;
+            }
         });
     }
 
@@ -385,11 +412,13 @@ public class DatabaseManager {
      */
     private String accountPlayingWith(String uuid, String exceptUsername) throws SQLException {
         String sql = "SELECT username FROM users WHERE username NOT IN (?, ?) AND (lower(playerUUID) = lower(?)"
+                + " OR lower(pendingPlayerUUID) = lower(?)"
                 + " OR (playerUUID IS NULL AND isPremium = 1 AND lower(onlineUUID) = lower(?))) LIMIT 1";
         try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
             int i = bindKey(pstmt, 1, exceptUsername);
             pstmt.setString(i, uuid);
             pstmt.setString(i + 1, uuid);
+            pstmt.setString(i + 2, uuid);
             try (ResultSet rs = pstmt.executeQuery()) {
                 return rs.next() ? rs.getString(1) : null;
             }
@@ -406,6 +435,7 @@ public class DatabaseManager {
                     data.setPremium(rs.getInt("isPremium") == 1);
                     data.setOnlineUUID(rs.getString("onlineUUID"));
                     data.setPlayerUUID(rs.getString("playerUUID"));
+                    data.setPendingPlayerUUID(rs.getString("pendingPlayerUUID"));
                     return data;
                 }
             }

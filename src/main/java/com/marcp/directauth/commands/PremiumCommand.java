@@ -86,8 +86,8 @@ public class PremiumCommand {
                     String playerUUID = user.getAccountUUID() != null ? user.getAccountUUID() : currentUUID;
                     // ...salvo que su cuenta de Minecraft ya tenga un jugador en este mundo (un mundo
                     // de un jugador subido al servidor, un servidor que estuvo en online-mode): que
-                    // elija. Elegir ese jugador no da nada a quien no sea el dueño de la cuenta de
-                    // Minecraft: solo se carga al entrar, y en Modo Online eso exige que Mojang lo confirme.
+                    // elija. /online no demuestra que sea el dueño de esa cuenta, así que ese jugador
+                    // solo se le da cuando Mojang lo confirme al entrar (pendingPlayerUUID).
                     if (!playerUUID.equalsIgnoreCase(onlineUUID)) {
                         Instant mojangSaved = PlayerFiles.lastSaved(playerData, onlineUUID);
                         if (mojangSaved != null) {
@@ -129,8 +129,9 @@ public class PremiumCommand {
     private static void askWhichPlayer(ServerPlayer player, Result result) {
         var lang = DirectAuth.getConfig().getLang();
         Map<String, Consumer<ServerPlayer>> options = new LinkedHashMap<>();
-        options.put("mojang", p -> enable(p, result.onlineUUID(), result.onlineUUID()));
-        options.put("current", p -> enable(p, result.onlineUUID(), result.currentUUID()));
+        // El de Mojang queda pendiente hasta que Mojang confirme al dueño al entrar (ver UserData)
+        options.put("mojang", p -> enable(p, options, result.onlineUUID(), result.currentUUID(), result.onlineUUID()));
+        options.put("current", p -> enable(p, options, result.onlineUUID(), result.currentUUID(), null));
         ConfirmationManager.requestChoice(player, options);
 
         player.sendSystemMessage(Component.literal(LangConfig.format(lang.msgOnlineChoice, PlayerFiles.format(result.mojangSaved()))));
@@ -146,22 +147,25 @@ public class PremiumCommand {
             .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(command))));
     }
 
-    private static void enable(ServerPlayer player, String onlineUUID, String playerUUID) {
-        if (!AuthTasks.begin(player)) return;
+    private static void enable(ServerPlayer player, Map<String, Consumer<ServerPlayer>> options, String onlineUUID, String playerUUID, String pendingUUID) {
+        if (!AuthTasks.begin(player)) {
+            ConfirmationManager.requestChoice(player, options); // Que pueda volver a elegir
+            return;
+        }
         String username = player.getGameProfile().getName();
-        AuthTasks.finish(player, DirectAuth.getDatabase().enableOnlineModeAsync(username, onlineUUID, playerUUID), (current, change) -> {
+        AuthTasks.finish(player, DirectAuth.getDatabase().enableOnlineModeAsync(username, onlineUUID, playerUUID, pendingUUID), (current, change) -> {
             var lang = DirectAuth.getConfig().getLang();
             switch (change.status()) {
                 case NOT_FOUND -> current.sendSystemMessage(Component.literal(lang.errUserNotFound));
                 case ALREADY_PREMIUM -> current.sendSystemMessage(Component.literal(lang.msgAlreadyPremium));
                 case IN_USE -> current.sendSystemMessage(Component.literal(LangConfig.format(lang.errOnlineUuidInUse, change.usedBy())));
                 case UPDATED -> {
-                    if (playerUUID.equalsIgnoreCase(current.getStringUUID())) {
+                    if (pendingUUID == null) {
                         current.sendSystemMessage(Component.literal(lang.msgPremiumEnabled));
                         return;
                     }
-                    // La cuenta juega ahora con otra UUID, como tras /directauth uuid: lo que hiciera
-                    // conectado se guardaría en el jugador que acaba de dejar. Que vuelva a entrar.
+                    // Al volver a entrar, con Mojang, jugará con otra UUID: como tras /directauth uuid,
+                    // lo que hiciera conectado se guardaría en el jugador que deja. Que vuelva a entrar.
                     AuthTasks.revokeAccountAccess(current.getServer(), username, null, lang.msgOnlineMojangPlayerKick);
                     DirectAuth.getLoginManager().getAndRemovePreLoadedData(username);
                 }
