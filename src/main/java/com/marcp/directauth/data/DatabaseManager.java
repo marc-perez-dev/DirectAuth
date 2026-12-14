@@ -50,6 +50,12 @@ public class DatabaseManager {
     /** Resultado de un intento de registro. */
     public enum RegistrationResult { OK, ALREADY_REGISTERED, IP_LIMIT_REACHED }
 
+    /** Resultado de cambiar la UUID con la que juega una cuenta. */
+    public enum UuidChange { UPDATED, NOT_FOUND, ALREADY_PREMIUM, IN_USE }
+
+    /** @param usedBy con {@link UuidChange#IN_USE}, la cuenta que ya juega con esa UUID. */
+    public record UuidChangeResult(UuidChange status, String usedBy) {}
+
     @FunctionalInterface
     private interface SqlTask<T> {
         T run() throws SQLException;
@@ -290,6 +296,44 @@ public class DatabaseManager {
         });
     }
 
+    /**
+     * Cambia la UUID con la que juega la cuenta, sin tocar su modo ni su contraseña, y sin mover
+     * ningún fichero: su próxima entrada carga el jugador guardado bajo esa UUID. Se niega si otra
+     * cuenta ya juega con ella (dos cuentas compartirían jugador y se echarían al entrar); la
+     * comprobación y el UPDATE van en la misma tarea.
+     */
+    public CompletableFuture<UuidChangeResult> setPlayerUUIDAsync(String username, String playerUUID) {
+        return submit(() -> {
+            String usedBy = accountPlayingWith(playerUUID, username);
+            if (usedBy != null) return new UuidChangeResult(UuidChange.IN_USE, usedBy);
+            String sql = "UPDATE users SET playerUUID = ?, offlineUUID = NULL WHERE " + KEY_MATCH;
+            try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+                pstmt.setString(1, playerUUID);
+                bindKey(pstmt, 2, username);
+                return new UuidChangeResult(pstmt.executeUpdate() > 0 ? UuidChange.UPDATED : UuidChange.NOT_FOUND, null);
+            }
+        });
+    }
+
+    /**
+     * Activa el Modo Online con la UUID que eligió el jugador en /online, solo si la cuenta sigue
+     * sin él y ninguna otra cuenta juega con esa UUID.
+     */
+    public CompletableFuture<UuidChangeResult> enableOnlineModeAsync(String username, String onlineUUID, String playerUUID) {
+        return submit(() -> {
+            String usedBy = accountPlayingWith(playerUUID, username);
+            if (usedBy != null) return new UuidChangeResult(UuidChange.IN_USE, usedBy);
+            String sql = "UPDATE users SET isPremium = 1, onlineUUID = ?, offlineUUID = NULL, playerUUID = ? WHERE " + KEY_MATCH + " AND isPremium = 0";
+            try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+                pstmt.setString(1, onlineUUID);
+                pstmt.setString(2, playerUUID);
+                bindKey(pstmt, 3, username);
+                if (pstmt.executeUpdate() > 0) return new UuidChangeResult(UuidChange.UPDATED, null);
+            }
+            return new UuidChangeResult(userExists(username) ? UuidChange.ALREADY_PREMIUM : UuidChange.NOT_FOUND, null);
+        });
+    }
+
     /** Comprobación previa (sin escribir) para no gastar un hash en registros que se van a rechazar. */
     public CompletableFuture<RegistrationResult> checkRegistrationAsync(String username, String ip, int maxAccountsPerIP) {
         return submit(() -> checkRegistration(username, ip, maxAccountsPerIP));
@@ -330,6 +374,24 @@ public class DatabaseManager {
             pstmt.setString(1, ip);
             try (ResultSet rs = pstmt.executeQuery()) {
                 return rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+    }
+
+    /**
+     * Otra cuenta que juega con esa UUID (ver {@link UserData#getAccountUUID()}), o null. Las
+     * cuentas offline sin UUID guardada juegan con la offline de su nombre, que depende de las
+     * mayúsculas con las que entren: esas no se pueden comprobar aquí.
+     */
+    private String accountPlayingWith(String uuid, String exceptUsername) throws SQLException {
+        String sql = "SELECT username FROM users WHERE username NOT IN (?, ?) AND (lower(playerUUID) = lower(?)"
+                + " OR (playerUUID IS NULL AND isPremium = 1 AND lower(onlineUUID) = lower(?))) LIMIT 1";
+        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+            int i = bindKey(pstmt, 1, exceptUsername);
+            pstmt.setString(i, uuid);
+            pstmt.setString(i + 1, uuid);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
             }
         }
     }
