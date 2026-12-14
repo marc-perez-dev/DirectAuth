@@ -34,14 +34,15 @@ All database operations and password hashing run asynchronously, so the main ser
 | **/logout** | `/logout` | Logs you out (disconnects you from the server). |
 | **/changepassword** | `/changepassword <oldPassword> <newPassword>` | Changes your password. Requires being logged in. Your Online Mode status is kept; other sessions of the account are logged out. |
 | **/unregister** | `/unregister <password>` | Permanently deletes your own account (confirms with your password). |
-| **/online** | `/online <password>` | Verifies your account against Mojang's servers to enable auto-login from your next join. Your player data stays as it is (see [Online Mode](#online-mode)). |
-| **/directauth confirm** | `/directauth confirm` | Confirms a pending action when the mod requests it. |
+| **/online** | `/online <password>` | Verifies your account against Mojang's servers to enable auto-login from your next join. Your player data stays as it is (see [Online Mode](#online-mode)). If your Minecraft account already has a player in the world, you choose which one to keep. |
+| **/directauth confirm** | `/directauth confirm [option]` | Confirms a pending action when the mod requests it, or picks one of the options it offers. |
 
 ### Admin commands (require OP level 4)
 
 | Command | Usage | Description |
 | :--- | :--- | :--- |
 | **/directauth online** | `/directauth online <user> <true\|false>` | Toggles a player's Online Mode. Enabling requires the player to be online and logged in the first time (their account keeps the UUID they play with, which depends on the exact case of their name); disabling always works. Nobody is kicked. |
+| **/directauth uuid** | `/directauth uuid <user> [offline\|mojang\|<uuid>]` | Shows the UUIDs of an account (the one it plays with, its offline and Mojang UUIDs, and whether the world has a player saved under each), or changes the UUID it plays with. See [Wrong player after moving a world](#wrong-player-after-moving-a-world). |
 | **/directauth resetpass** | `/directauth resetpass <user> <newPassword>` | Resets a player's password, invalidates their saved sessions, lifts any failed-login lockout and kicks every connection of that account. |
 | **/directauth unregister** | `/directauth unregister <user>` | Force-deletes a player's account (and kicks them if online). |
 | **/directauth reload** | `/directauth reload` | Reloads the config and language files from disk at runtime — no server restart needed. |
@@ -52,6 +53,16 @@ All database operations and password hashing run asynchronously, so the main ser
 Online Mode only changes how a player logs in: automatically, through Mojang, instead of with a password. Their account keeps the UUID it already had, so their inventory, statistics, advancements and every mod's data (quests, teams, starter kits...) stay exactly as they were, and nothing on disk is moved. Players also get their real skin.
 
 Accounts that enabled Online Mode with DirectAuth 1.3.0 or older had their data moved to their Mojang UUID back then. They keep playing with that UUID, also if an admin switches them back to offline mode.
+
+### Wrong player after moving a world
+
+A player's inventory, position, advancements and mod data are saved under their UUID. If they played the world under another UUID than the one their account gets on your server, they join as a new player. This happens when:
+
+* the world was played in singleplayer, or on a server in `online-mode=true`, with a Minecraft account: the data is under the player's Mojang UUID, and an offline-mode server gives them their offline UUID;
+* the account was made premium with DirectAuth 1.3.0 or older, which moved it to the Mojang UUID;
+* a player changed their name, which changes their offline UUID.
+
+When a player uses `/online` and their Minecraft account already has a player saved in the world, DirectAuth asks which one they want to keep; choosing their Minecraft account's player asks them to rejoin with it. An admin can fix any account with `/directauth uuid <user> mojang`, `offline` (the offline UUID of the name exactly as you type it) or a UUID. Nothing is moved or deleted, so it can always be undone: the account just loads the player saved under its new UUID from its next join, and connected players of that account are asked to rejoin.
 
 ## Installation
 
@@ -94,7 +105,7 @@ A: Up to 1.3.0, `/online` moved the player's data to their Mojang UUID while the
 
 * **Hashing**: PBKDF2WithHmacSHA256 (100,000 iterations) with a unique salt per user, stored as `salt:hash`. The 10,000-iteration hashes from 1.0.0 are still accepted and upgraded on the next login.
 * **Storage**: SQLite at `world/serverconfig/directauth.db` — no external database server. A legacy `DirectAuth_users.json` is migrated automatically on first run if present.
-* **Upgrades**: When a new version changes the database, DirectAuth first saves a copy of it as `world/serverconfig/directauth-backup-<date>.db`; no manual backup is needed. Passwords stay in the format older versions read, so going back to 1.1 or 1.2 only takes swapping the jar. One exception: on older versions, players who enabled Online Mode with 1.3.1 or newer join with their Mojang UUID and find an empty inventory until you upgrade again. Their real data stays under their offline UUID, as long as you don't change their Online Mode on the older version (switching it off there moves the new, empty data over it and keeps the real data as `.bak` files).
+* **Upgrades**: When a new version changes the database, DirectAuth first saves a copy of it as `world/serverconfig/directauth-backup-<date>.db`; no manual backup is needed. Passwords stay in the format older versions read, so going back to 1.1 or 1.2 only takes swapping the jar. One exception: on versions older than 1.3.1, players who enabled Online Mode with 1.3.1 or newer join with their Mojang UUID and find an empty inventory until you upgrade again. Their real data stays under their offline UUID, as long as you don't change their Online Mode on the older version (switching it off there moves the new, empty data over it and keeps the real data as `.bak` files). Likewise, those versions ignore a UUID set with `/directauth uuid`: the player joins with their offline (or Mojang) UUID until you upgrade again; 1.3.1 and 1.3.2 keep it.
 * **Session Management**: Sessions are validated against the internal database (and Mojang's session servers for online users).
 * **Protection**: The login listener is injected at high priority to prevent unauthorized packet processing.
 
