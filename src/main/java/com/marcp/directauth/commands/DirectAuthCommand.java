@@ -27,14 +27,12 @@ public class DirectAuthCommand {
         var root = Commands.literal("directauth");
 
         // --- Subcomando: CONFIRM (Para todos los usuarios) ---
+        // Con una opción cuando hay que elegir (p. ej. qué jugador usar al activar el Modo Online)
         root.then(Commands.literal("confirm")
-            .executes(context -> {
-                if (context.getSource().getEntity() instanceof ServerPlayer player) {
-                    ConfirmationManager.confirm(player);
-                    return 1;
-                }
-                return 0;
-            })
+            .executes(context -> confirm(context, null))
+            .then(Commands.argument("option", StringArgumentType.word())
+                .executes(context -> confirm(context, StringArgumentType.getString(context, "option")))
+            )
         );
 
         // --- Subcomandos: ADMIN (Requieren OP nivel 4) ---
@@ -82,7 +80,18 @@ public class DirectAuthCommand {
             .executes(DirectAuthCommand::resetLang)
         );
 
+        // 6. Show or change the UUID an account plays with (Admin)
+        root.then(UuidCommand.node());
+
         dispatcher.register(root);
+    }
+
+    private static int confirm(CommandContext<CommandSourceStack> context, String option) {
+        if (context.getSource().getEntity() instanceof ServerPlayer player) {
+            ConfirmationManager.confirm(player, option);
+            return 1;
+        }
+        return 0;
     }
 
     /** Sends a localized usage hint when an admin subcommand is called without its arguments. */

@@ -89,6 +89,32 @@ public class LangConfig {
     public String msgAdminResetSuccess = "§aPassword reset for user %s.";
     public String msgAdminUnregisterSuccess = "§aUser %s has been removed from the database.";
 
+    // --- Account UUID (/directauth uuid, choice in /online) ---
+    public String errAdminUsageUuid = "§cUsage: /directauth uuid <user> [offline|mojang|<uuid>]";
+    public String msgUuidHeader = "§eUUIDs of %s:";
+    public String msgUuidNotRegistered = "§7%s has no account yet.";
+    public String msgUuidPlaysWith = "§7Plays with: §f%s";
+    public String msgUuidPlaysWithLogin = "§7Plays with: §fthe offline UUID of the name they join with";
+    public String msgUuidOffline = "§7Offline UUID of %s: §f%s §7- %s";
+    public String msgUuidMojang = "§7Minecraft account: §f%s §7- %s";
+    public String msgUuidMojangNone = "§7Minecraft account: §8none with this name";
+    public String msgUuidData = "§aplayer saved on %s";
+    public String msgUuidNoData = "§8no player saved";
+    public String msgUuidHint = "§7The offline UUID depends on the exact case of the name you type. To change the UUID the account plays with: §6/directauth uuid %s <offline|mojang|<uuid>>";
+    public String msgAdminUuidSet = "§a✓ %s now plays with UUID %s. Nothing was moved: their next join loads the player saved under it.";
+    public String msgAdminUuidUnchanged = "§e%s already plays with UUID %s.";
+    public String msgAdminUuidNoData = "§eThere is no player saved under %s: %s will start as a new player. Their previous player is still saved under %s; set that UUID again to go back.";
+    public String errAdminUuidInUse = "§cUUID %s is already used by the account %s.";
+    public String errAdminUuidInvalid = "§c%s is not a valid UUID. Use offline, mojang or a UUID like 069a79f4-44e9-4726-a5be-fca90e38aaf5.";
+    public String msgAdminUuidKick = "§eAn administrator changed which player your account uses.\n§ePlease rejoin.";
+    public String msgOnlineChoice = "§eYour Minecraft account already has a player in this world (saved on %s). Which player do you want to use from your next join? The other one stays saved: nothing is deleted.";
+    public String btnOnlineChoiceMojang = "§b[My Minecraft account's player]";
+    public String btnOnlineChoiceCurrent = "§a[My current player]";
+    public String msgOnlineChoiceHint = "§7Click one, or type §6/directauth confirm mojang§7 or §6/directauth confirm current§7.";
+    public String msgOnlineMojangPlayerKick = "§a✓ Online Mode enabled.\n§eRejoin to play with your Minecraft account's player.";
+    public String errOnlineUuidInUse = "§cYour Minecraft account's player is already used by the account %s. Ask an administrator.";
+    public String errChooseOption = "§cChoose an option: %s";
+
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     /**
@@ -214,6 +240,32 @@ public class LangConfig {
             msgAdminResetSuccess = "§aContraseña restablecida para el usuario %s.";
             msgAdminUnregisterSuccess = "§aEl usuario %s ha sido eliminado de la base de datos.";
             
+            // --- Account UUID (/directauth uuid, choice in /online) ---
+            errAdminUsageUuid = "§cUso: /directauth uuid <usuario> [offline|mojang|<uuid>]";
+            msgUuidHeader = "§eUUIDs de %s:";
+            msgUuidNotRegistered = "§7%s todavía no tiene cuenta.";
+            msgUuidPlaysWith = "§7Juega con: §f%s";
+            msgUuidPlaysWithLogin = "§7Juega con: §fla UUID offline del nombre con el que entra";
+            msgUuidOffline = "§7UUID offline de %s: §f%s §7- %s";
+            msgUuidMojang = "§7Cuenta de Minecraft: §f%s §7- %s";
+            msgUuidMojangNone = "§7Cuenta de Minecraft: §8ninguna con este nombre";
+            msgUuidData = "§ajugador guardado el %s";
+            msgUuidNoData = "§8ningún jugador guardado";
+            msgUuidHint = "§7La UUID offline depende de las mayúsculas exactas del nombre que escribas. Para cambiar la UUID con la que juega la cuenta: §6/directauth uuid %s <offline|mojang|<uuid>>";
+            msgAdminUuidSet = "§a✓ %s juega ahora con la UUID %s. No se ha movido nada: la próxima vez que entre cargará el jugador guardado con ella.";
+            msgAdminUuidUnchanged = "§e%s ya juega con la UUID %s.";
+            msgAdminUuidNoData = "§eNo hay ningún jugador guardado con %s: %s empezará como un jugador nuevo. Su jugador anterior sigue guardado con %s; vuelve a ponerle esa UUID para deshacerlo.";
+            errAdminUuidInUse = "§cLa UUID %s ya la usa la cuenta %s.";
+            errAdminUuidInvalid = "§c%s no es una UUID válida. Usa offline, mojang o una UUID como 069a79f4-44e9-4726-a5be-fca90e38aaf5.";
+            msgAdminUuidKick = "§eUn administrador ha cambiado el jugador que usa tu cuenta.\n§eVuelve a entrar.";
+            msgOnlineChoice = "§eTu cuenta de Minecraft ya tiene un jugador en este mundo (guardado el %s). ¿Con qué jugador quieres entrar a partir de ahora? El otro se queda guardado: no se borra nada.";
+            btnOnlineChoiceMojang = "§b[El jugador de mi cuenta de Minecraft]";
+            btnOnlineChoiceCurrent = "§a[Mi jugador actual]";
+            msgOnlineChoiceHint = "§7Haz clic en uno, o escribe §6/directauth confirm mojang§7 o §6/directauth confirm current§7.";
+            msgOnlineMojangPlayerKick = "§a✓ Modo Online activado.\n§eVuelve a entrar para jugar con el jugador de tu cuenta de Minecraft.";
+            errOnlineUuidInUse = "§cEl jugador de tu cuenta de Minecraft ya lo usa la cuenta %s. Pide ayuda a un administrador.";
+            errChooseOption = "§cElige una opción: %s";
+
             // --- Session Messages ---
             msgSessionRestored = "§aBienvenido de nuevo. Sesión restaurada automáticamente.";
             msgLogoutSuccess = "§cHas cerrado sesión correctamente.";
