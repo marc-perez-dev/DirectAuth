@@ -76,6 +76,13 @@ function join (username, ip = '127.0.0.1', { timeout = 20000, options = {}, chan
     bot.payloads = []
     bot.windows = []
     bot.playerInfo = []
+    // Lo que vanilla envía al entrar (paquete de login, posiciones, entidades), desde el primer paquete
+    bot.loginPacket = null
+    bot.positions = []
+    bot.entitySpawns = []
+    bot._client.on('login', (p) => { bot.loginPacket = p })
+    bot._client.on('position', (p) => bot.positions.push(p))
+    bot._client.on('spawn_entity', (p) => bot.entitySpawns.push(p))
     // Canales de mods que el cliente dice soportar (minecraft:register), como haría un cliente
     // con la mod: sin esto NeoForge no deja que el servidor le envíe esos paquetes
     if (channels.length) {
@@ -224,17 +231,27 @@ async function closeRcon () { if (rconClient) await rconClient.end().catch(() =>
 // entra como premium. El resto recibe 204, como un cliente que no ha entrado con su cuenta.
 const SESSION_PORT = 25580
 const premiumProfiles = new Map()
+// Consultas hasJoined recibidas por nombre (en minúsculas)
+const hasJoinedCount = new Map()
 let sessionServer = null
-/** El próximo login de {@code name} lo confirma Mojang con esta UUID. Devuelve la skin que llevará. */
-async function premium (name, id) {
+/**
+ * El próximo login de {@code name} lo confirma Mojang con esta UUID. Devuelve la skin que llevará.
+ * Con delayMs, la respuesta tarda eso (para hacer algo mientras ese login espera a Mojang).
+ */
+async function premium (name, id, { delayMs = 0 } = {}) {
   const textures = Buffer.from(JSON.stringify({ timestamp: Date.now(), profileId: id.replace(/-/g, ''), profileName: name, textures: {} })).toString('base64')
-  premiumProfiles.set(name.toLowerCase(), { id: id.replace(/-/g, ''), name, properties: [{ name: 'textures', value: textures }] })
+  premiumProfiles.set(name.toLowerCase(), { profile: { id: id.replace(/-/g, ''), name, properties: [{ name: 'textures', value: textures }] }, delayMs })
   if (!sessionServer) {
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, 'http://localhost')
-      const profile = url.pathname === '/session/minecraft/hasJoined' && premiumProfiles.get(String(url.searchParams.get('username')).toLowerCase())
-      res.writeHead(profile ? 200 : 204, { 'content-type': 'application/json' })
-      res.end(profile ? JSON.stringify(profile) : undefined)
+      const name = String(url.searchParams.get('username')).toLowerCase()
+      const entry = url.pathname === '/session/minecraft/hasJoined' && premiumProfiles.get(name)
+      if (url.pathname === '/session/minecraft/hasJoined') hasJoinedCount.set(name, (hasJoinedCount.get(name) || 0) + 1)
+      const answer = () => {
+        res.writeHead(entry ? 200 : 204, { 'content-type': 'application/json' })
+        res.end(entry ? JSON.stringify(entry.profile) : undefined)
+      }
+      if (entry && entry.delayMs) setTimeout(answer, entry.delayMs); else answer()
     })
     // Solo se guarda si escucha: si el puerto está ocupado, cada premium() vuelve a fallar con el error
     await new Promise((resolve, reject) => server.once('error', reject).listen(SESSION_PORT, '127.0.0.1', resolve))
@@ -244,6 +261,8 @@ async function premium (name, id) {
   return textures
 }
 const notPremium = (name) => premiumProfiles.delete(name.toLowerCase())
+/** Cuántas veces ha preguntado el servidor a Mojang (hasJoined) por este nombre. */
+const hasJoinedRequests = (name) => hasJoinedCount.get(name.toLowerCase()) || 0
 
 // --- SQLite (solo lectura salvo que se pida) ---
 function db (sql, params = [], { write = false } = {}) {
@@ -373,6 +392,13 @@ function wrongCode (secret) {
   return String(c)
 }
 
+/** Fichero guardado del jugador (playerdata/<uuid>.dat), simplificado: { Pos: [x, y, z], Dimension, ... }. */
+async function playerFile (uuid) {
+  const nbt = require('prismarine-nbt') // dependencia de mineflayer
+  const { parsed } = await nbt.parse(fs.readFileSync(path.join(WORLD, 'playerdata', `${uuid}.dat`)))
+  return nbt.simplify(parsed)
+}
+
 function schemaVersion () {
   return db('PRAGMA user_version')[0].user_version
 }
@@ -386,5 +412,5 @@ module.exports = {
   RUN, WORLD, CFG_DIR, sleep, strip, lang, re, join, send, expect, expectNo, expectKick, expectConnected,
   quit, quitAll, waitGone, rcon, closeRcon, db, user, readConfig, setConfig, offlineUUID, serverLogSince, serverLogSize,
   test, summary, assert, posOf, dimOf, countItem, near, verifiesLikeOldVersions, schemaVersion, dbBackups,
-  sendPayload, received, datestLog, premium, notPremium, totpAt, nextCode, wrongCode
+  sendPayload, received, datestLog, premium, notPremium, hasJoinedRequests, totpAt, nextCode, wrongCode, playerFile
 }

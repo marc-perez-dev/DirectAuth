@@ -507,6 +507,29 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     T.assert(T.near(await T.posOf('Grace'), [25.5, -60, 25.5]), `owner position not restored after impostor: ${await T.posOf('Grace')}`)
   })
 
+  await test('grace session: another account given the same UUID does not inherit it, and the owner keeps it', async () => {
+    const A = process.env.GRACE_A || 'GraceA'
+    const B = process.env.GRACE_B || 'GraceB'
+    const IP = '127.0.0.190'
+    let b = await register(B, '127.0.0.191')
+    await logout(b)
+    const a = await register(A, IP)
+    await T.quit(a) // deja sesión de gracia
+    await T.waitGone(A)
+    // B pasa a jugar con la UUID de A (la de su nombre: la cuenta de A no la tiene guardada)
+    const out = await T.rcon(`directauth uuid ${B} ${T.offlineUUID(A)}`)
+    T.assert(T.re(L.msgAdminUuidSet).test(out), `uuid not set: ${out}`)
+    b = await joinOk(B, IP)
+    T.assert(b._client.uuid === T.offlineUUID(A), `joined as ${b._client.uuid}`)
+    await T.expect(b, L.msgLoginRequest)
+    await T.expectNo(b, L.msgSessionRestored, 500)
+    await T.quit(b)
+    await T.waitGone(B)
+    // La sesión no se borró: sigue siendo de A
+    const a2 = await joinOk(A, IP)
+    await T.expect(a2, L.msgSessionRestored)
+  })
+
   await test('changepassword: confirm flow, kicks other case variants, keeps online mode columns', async () => {
     const v = await register('Vic', '127.0.0.32')
     const v2 = await joinOk('VIC', '127.0.0.33')
@@ -737,6 +760,33 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await logout(b)
     await T.sleep(1100) // cooldown de loginCooldownMs desde el código anterior
     b = await login2fa('TfaMiss', '127.0.0.153', secret)
+    await T.expectNo(b, L.msgTwoFactorMissed, 800)
+  })
+
+  await test('2fa: a grace session restored after a missed code warns the owner once', async () => {
+    let b = await register('TfaMissGr', '127.0.0.163')
+    await enable2fa(b)
+    // Sale sin /logout: le queda la sesión de gracia en esta IP
+    await T.quit(b)
+    await T.waitGone('TfaMissGr')
+    // Alguien con la contraseña, desde otra IP, que no tiene el código
+    b = await joinOk('TfaMissGr', '127.0.0.164')
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgTwoFactorCodeRequest)
+    await T.quit(b)
+    await T.waitGone('TfaMissGr')
+    await T.sleep(300)
+    T.assert(T.user('TfaMissGr').totpMissedAt != null, 'missed code not recorded')
+    // El dueño vuelve desde su IP: recupera la sesión sin contraseña ni código, pero se le avisa
+    b = await joinOk('TfaMissGr', '127.0.0.163')
+    await T.expect(b, L.msgSessionRestored)
+    await T.expect(b, L.msgTwoFactorMissed)
+    await T.sleep(300)
+    T.assert(T.user('TfaMissGr').totpMissedAt == null, 'missed code not cleared after the warning')
+    await T.quit(b)
+    await T.waitGone('TfaMissGr')
+    b = await joinOk('TfaMissGr', '127.0.0.163')
+    await T.expect(b, L.msgSessionRestored)
     await T.expectNo(b, L.msgTwoFactorMissed, 800)
   })
 
@@ -1253,6 +1303,31 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await login('BadUuid', '127.0.0.46')
   })
 
+  await test('premium: a connection of an Online Mode account keeps its preloaded account when another one of the account leaves mid-login', async () => {
+    const NAME = process.env.PRELOAD || 'Preload'
+    const ONLINE = '00000000-0000-4000-8000-00000000a0a0'
+    // Juega con su UUID offline, distinta de la de Mojang: el login tiene que cambiarla
+    await makePremium(NAME, '127.0.0.192', ONLINE)
+    try {
+      const first = await joinOk(NAME, '127.0.0.192')
+      await T.expect(first, L.msgAutoLogin)
+      // La segunda conexión espera a Mojang 3 s; la primera sale mientras tanto
+      await T.premium(NAME, ONLINE, { delayMs: 3000 })
+      const asked = T.hasJoinedRequests(NAME)
+      const pending = T.join(NAME, '127.0.0.193', { timeout: 30000 })
+      for (let i = 0; i < 100 && T.hasJoinedRequests(NAME) === asked; i++) await T.sleep(50)
+      T.assert(T.hasJoinedRequests(NAME) > asked, 'the second connection never asked Mojang')
+      await T.quit(first)
+      await T.waitGone(NAME)
+      const second = await pending
+      T.assert(second.spawned && second.connected, `second connection turned away: ${second.kickReason}`)
+      await T.expect(second, L.msgAutoLogin)
+      T.assert(second._client.uuid === T.offlineUUID(NAME), `joined as ${second._client.uuid}`)
+    } finally {
+      T.notPremium(NAME)
+    }
+  })
+
   // ========== UUID de la cuenta (/directauth uuid, elección en /online) ==========
   const DB_ON = '61699b2e-d327-4a01-9f1e-0ea8c3f06bc6' // Dinnerbone
   const DB_OFF = T.offlineUUID('Dinnerbone')
@@ -1531,6 +1606,98 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     const pos = JSON.parse(fs.readFileSync(path.join(T.CFG_DIR, 'DirectAuth_positions.json'), 'utf8'))
     T.assert(!pos[T.offlineUUID(NEVER)], 'never-played player stored')
     T.assert(pos[T.offlineUUID(POSCHK)], 'jailed player not stored')
+  })
+
+  // ========== Posición escondida al entrar (HiddenPositions) ==========
+  const firstPos = (b) => b.positions[0] && [b.positions[0].x, b.positions[0].y, b.positions[0].z]
+  const hiddenLine = (name) => new RegExp(`${name} joined hidden at spawn; real position`)
+
+  await test('hidden join: a returning jailed player gets the spawn first (dimension, position, entities); the file keeps the real position; /login restores it', async () => {
+    const NAME = process.env.HIDE || 'Hide'
+    const REAL = [296.5, 70, 296.5]
+    let b = await register(NAME, '127.0.0.194')
+    // Una posición de muerte (vanilla la envía en el paquete de login: brújula de recuperación)
+    await T.rcon(`tp ${NAME} 30 -60 -30`)
+    await T.sleep(500)
+    await T.rcon(`kill ${NAME}`)
+    await T.sleep(1500)
+    // Su posición real: una plataforma en el Nether, con un armor stand al lado
+    await T.rcon('execute in minecraft:the_nether run forceload add 288 288 304 304')
+    for (let i = 0; i < 100 && !/Successfully/.test(await T.rcon('execute in minecraft:the_nether run fill 292 69 292 300 74 300 minecraft:air')); i++) await T.sleep(100)
+    await T.rcon('execute in minecraft:the_nether run fill 292 69 292 300 69 300 minecraft:obsidian')
+    await T.rcon('kill @e[type=armor_stand,tag=hideTest]')
+    await T.rcon('execute in minecraft:the_nether run summon minecraft:armor_stand 298.5 70 296.5 {Tags:["hideTest"],NoGravity:1b,CustomName:\'"HideStand"\'}')
+    await T.rcon(`execute in minecraft:the_nether run tp ${NAME} ${REAL.join(' ')}`)
+    await T.sleep(1500)
+    T.assert((await T.dimOf(NAME)) === 'minecraft:the_nether', `setup: in ${await T.dimOf(NAME)}`)
+    await logout(b)
+
+    // Desde otra IP: ni el paquete de login, ni la primera posición, ni las entidades de su sitio
+    b = await joinOk(NAME, '127.0.0.195')
+    await T.expect(b, L.msgLoginRequest)
+    await T.sleep(1000)
+    T.assert(b.loginPacket && b.loginPacket.worldState.name === 'minecraft:overworld', `login packet dimension: ${b.loginPacket && b.loginPacket.worldState.name}`)
+    T.assert(T.near(firstPos(b), SPAWN, 2), `first position sent: ${firstPos(b)}`)
+    T.assert(!b.positions.some((p) => T.near([p.x, p.y, p.z], REAL, 20)), `real position sent: ${JSON.stringify(b.positions.map((p) => [p.x, p.y, p.z]))}`)
+    const standId = b.registry.entitiesByName.armor_stand.id
+    const near = b.entitySpawns.filter((e) => e.type === standId || T.near([e.x, e.y, e.z], REAL, 20))
+    T.assert(near.length === 0, `entities of its real position sent: ${JSON.stringify(near.map((e) => [e.type, e.x, e.y, e.z]))}`)
+    // La brújula de recuperación sigue igual: la posición de muerte llega en el paquete de login
+    const death = b.loginPacket.worldState.death
+    T.assert(death && death.dimensionName === 'minecraft:overworld' && death.location.x === 30 && death.location.z === -30,
+      `death location: ${JSON.stringify(death)}`)
+    T.assert(hiddenLine(NAME).test(T.serverLogSince(b.logOffset)), 'no "joined hidden" line in the server log')
+    // En disco sigue la posición real (autoguardado, cierre inesperado, desinstalar DirectAuth...)
+    await T.rcon('save-all')
+    const saved = await T.playerFile(T.offlineUUID(NAME))
+    T.assert(saved.Dimension === 'minecraft:the_nether' && T.near(saved.Pos, REAL), `saved: ${saved.Dimension} ${saved.Pos}`)
+    // Pero la entidad está en el spawn (lo que ve /data)
+    T.assert(T.near(await T.posOf(NAME), SPAWN, 2), `jailed at ${await T.posOf(NAME)}`)
+
+    // Control positivo: /login lo devuelve a su sitio, y vuelve a ver el armor stand
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgAuthenticated)
+    await T.sleep(1500)
+    T.assert((await T.dimOf(NAME)) === 'minecraft:the_nether' && T.near(await T.posOf(NAME), REAL), `after /login at ${await T.dimOf(NAME)} ${await T.posOf(NAME)}`)
+    T.assert(b.entitySpawns.some((e) => e.type === standId), 'control: armor stand not sent after /login')
+    // Ya autenticado, sus guardados escriben donde está
+    await T.rcon(`execute in minecraft:the_nether run tp ${NAME} 297.5 70 297.5`)
+    await T.sleep(500)
+    await T.rcon('save-all')
+    const after = await T.playerFile(T.offlineUUID(NAME))
+    T.assert(T.near(after.Pos, [297.5, 70, 297.5], 0.5), `saved after /login: ${after.Pos}`)
+    await T.rcon('kill @e[type=armor_stand,tag=hideTest]')
+    await T.rcon('execute in minecraft:the_nether run forceload remove 288 288 304 304')
+  })
+
+  await test('hidden join: grace sessions and Online Mode auto-logins are not hidden (the first position is the real one)', async () => {
+    const GR = process.env.HIDE_GR || 'HideGrace'
+    let g = await register(GR, '127.0.0.196')
+    await T.rcon(`tp ${GR} 600 -60 600`)
+    await T.sleep(800)
+    await T.quit(g)
+    await T.waitGone(GR)
+    g = await joinOk(GR, '127.0.0.196')
+    await T.expect(g, L.msgSessionRestored)
+    T.assert(T.near(firstPos(g), [600.5, -60, 600.5]), `grace: first position ${firstPos(g)}`)
+    T.assert(!hiddenLine(GR).test(T.serverLogSince(g.logOffset)), 'grace: logged as hidden')
+
+    const PR = process.env.HIDE_PR || 'HidePrem'
+    const ONLINE = '00000000-0000-4000-8000-00000000b1de'
+    let p = await register(PR, '127.0.0.197')
+    await T.rcon(`tp ${PR} 620 -60 600`)
+    await T.sleep(800)
+    await logout(p)
+    T.db('UPDATE users SET isPremium = 1, onlineUUID = ?, playerUUID = ? WHERE username = ?', [ONLINE, T.offlineUUID(PR), PR.toLowerCase()], { write: true })
+    await T.premium(PR, ONLINE)
+    try {
+      p = await joinOk(PR, '127.0.0.198')
+      await T.expect(p, L.msgAutoLogin)
+      T.assert(T.near(firstPos(p), [620.5, -60, 600.5]), `premium: first position ${firstPos(p)}`)
+      T.assert(!hiddenLine(PR).test(T.serverLogSince(p.logOffset)), 'premium: logged as hidden')
+    } finally {
+      T.notPremium(PR)
+    }
   })
 
   await test('admin commands over RCON return their result', async () => {
