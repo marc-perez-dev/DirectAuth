@@ -20,7 +20,7 @@ All database operations and password hashing run asynchronously, so the main ser
 * **Two-Step Verification (optional)**: Players can protect their account with a code from an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, Authy...). The QR code to scan appears on a map in their hand, only on their screen. If someone types the right password but not the code, the owner is warned at their next login. Admins can require it for operators or for everyone, or turn it off.
 * **Session Grace Period**: If a player disconnects and reconnects within the configured grace period, they stay authenticated without logging in again.
 * **Anti-Bot Protection**: Configurable registration delay and a maximum number of accounts per IP address.
-* **Strict Restrictions**: Unauthenticated players cannot move, chat, interact with blocks/entities, drop, move or pick up items (inventory and container clicks are blocked), attack, gain XP, or regenerate health. If they respawn, they appear at world spawn instead of the account's bed or respawn anchor. Other mods' automation (`FakePlayer`s such as deployers or miners) is never restricted.
+* **Strict Restrictions**: Unauthenticated players cannot move, chat or read other players' chat, interact with blocks/entities, drop, move or pick up items (inventory and container clicks are blocked), attack, gain XP, or regenerate health. If they respawn, they appear at world spawn instead of the account's bed or respawn anchor. Other mods' automation (`FakePlayer`s such as deployers or miners) is never restricted.
 * **Safe with Other Mods**: Until a player logs in, whatever their client sends to other mods waits and only runs once they authenticate (so someone using another player's name cannot release their Pokémon or pick their origin), op-only packets such as command block edits are ignored, and screens other mods open at first join (origin, Destiny, starter, race selection...) show up after `/register` or `/login` instead of covering the chat.
 * **Localization**: Ships with English (`en`) and Spanish (`es`); fully customizable message strings.
 
@@ -55,7 +55,7 @@ All database operations and password hashing run asynchronously, so the main ser
 
 Any player can add a second step to their login: a 6-digit code from an authenticator app on their phone. Someone who learns their password still cannot get in without the phone.
 
-1. Log in and type `/2fa`. A map with a QR code appears in your hand. It only exists on your screen: nothing is added to your inventory.
+1. Log in and type `/2fa`. A map with a QR code appears in your hand. It only exists on your screen: nothing is added to your inventory. While it is in your hand, other players' chat is held back so it does not cover the code; switching to another hotbar slot brings the chat back.
 2. Scan it with your authenticator app, or click the key shown in the chat to copy it and add it to the app by hand.
 3. Type `/2fa <code>` with the code the app shows. Until you do, nothing changes.
 
@@ -146,7 +146,7 @@ Until a player logs in, DirectAuth keeps them away from other mods:
 
 * **What their client sends to other mods** waits and runs once they log in; if they disconnect first, it never runs. Only the last packet of each kind is kept. This keeps someone who joins with another player's name from acting for that account, and one-time requests still work after login (Simple Voice Chat connects as soon as the player logs in).
 * **Op-only vanilla packets** (command blocks, structure blocks, difficulty, NBT queries, book editing, recipe placing, menu buttons) are ignored, even for an op's name.
-* **Chat** is dropped as it arrives, so no mod reads it either (MCA's villager AI would otherwise answer it).
+* **Chat** is dropped as it arrives, so no mod reads it either (MCA's villager AI would otherwise answer it). They do not receive other players' chat or private messages (`/msg`) either, so someone using another player's name cannot read them.
 * **Screens other mods open when a player joins** are shown after `/register` or `/login`, so they do not cover the chat. Built in: Neo Origins, MCA Reborn (Destiny), Pixelmon, Dragon Survival and Starter Kit's kit choice. Menus the server opens (Tensura's race selection) also wait.
 * **First-join teleports** of other mods are kept: a player who has never played stays where the game or the mod put them, whether the mod moves them before or after DirectAuth sees them join.
 
