@@ -44,7 +44,8 @@ DOWNGRADE_REF=<ref> ./run-all.sh   # a Fabric release tag or commit of this bran
 It builds that ref in a temporary `git worktree`, runs it against the same world, logs in with
 accounts written by this version, then starts this version again. The ref must be a Fabric build of
 DirectAuth (`run-all.sh` checks for `src/main/resources/fabric.mod.json` and Fabric Loom before
-running anything); `main` is NeoForge, and there is no Fabric release to downgrade to yet.
+running anything); `main` is NeoForge. Use the previous Fabric release tag, e.g.
+`DOWNGRADE_REF=v1.3.3-fabric-1.21.1`.
 
 To work on a single test against the current world:
 
