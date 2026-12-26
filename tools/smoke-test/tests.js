@@ -762,6 +762,8 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
       T.send(b, `/2fa ${wrongCode(secret)}`); await T.expect(b, /\(2\/5/)
       await T.quit(b)
       b = await joinOk('TfaLock', '127.0.0.152')
+      // Cooldown de loginCooldownMs desde el código anterior: salir y volver a entrar puede tardar menos
+      await T.sleep(250)
       T.send(b, `/login ${PW}`); await T.expect(b, L.msgTwoFactorCodeRequest); await T.sleep(250)
       T.send(b, `/2fa ${wrongCode(secret)}`); await T.expect(b, /\(3\/5/); await T.sleep(250)
       T.send(b, `/2fa ${wrongCode(secret)}`); await T.expect(b, /\(4\/5/); await T.sleep(250)
