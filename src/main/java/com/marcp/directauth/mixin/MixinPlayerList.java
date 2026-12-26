@@ -1,28 +1,74 @@
 package com.marcp.directauth.mixin;
 
+import com.marcp.directauth.events.HiddenPositions;
 import com.marcp.directauth.events.JailedVehicles;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.Connection;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Aparta el vehículo del jugador mientras está sin autenticar (ver JailedVehicles). */
+/**
+ * Lo que un jugador sin autenticar no debe recibir al entrar: el vehículo en el que salió
+ * (JailedVehicles) y su posición real (HiddenPositions).
+ * <p>
+ * Forge 1.20.1 no incluye MixinExtras: en vez de envolver la llamada a load dentro de
+ * placeNewPlayer (@WrapOperation, con su conexión como argumento) y el método save (@WrapMethod),
+ * se guarda la conexión al principio de placeNewPlayer para usarla al final de load, y el guardado
+ * en disco se marca al principio y al final de save.
+ */
 @Mixin(PlayerList.class)
 public abstract class MixinPlayerList {
 
-    /** load solo lo llama placeNewPlayer, antes de que vuelva a montar al jugador en su vehículo. */
-    @Inject(method = "load", at = @At("RETURN"))
-    private void directAuth$stashVehicle(ServerPlayer player, CallbackInfoReturnable<CompoundTag> cir) {
-        JailedVehicles.take(player, cir.getReturnValue());
+    // Jugador que placeNewPlayer está colocando y su conexión (hilo del servidor), hasta su load
+    @Unique
+    private ServerPlayer directAuth$placingPlayer;
+    @Unique
+    private Connection directAuth$placingConnection;
+
+    /** El jugador aún no tiene su conexión de juego: la de placeNewPlayer es la que usa load. */
+    @Inject(method = "placeNewPlayer", at = @At("HEAD"))
+    private void directAuth$rememberConnection(Connection connection, ServerPlayer player, CallbackInfo ci) {
+        this.directAuth$placingPlayer = player;
+        this.directAuth$placingConnection = connection;
     }
 
-    /** remove ya lo ha guardado, con el vehículo apartado. */
+    /**
+     * load solo lo llama placeNewPlayer, recién cargado el fichero (en 1.20.1 devuelve el
+     * CompoundTag, null si no hay), antes de que lea la dimensión del fichero y le envíe el paquete
+     * de login, su posición y las entidades de alrededor, y antes de que vuelva a montar al jugador
+     * en su vehículo. Aquí se conoce su conexión (Mojang, IP, dueño local), que el jugador aún no tiene.
+     */
+    @Inject(method = "load", at = @At("RETURN"))
+    private void directAuth$onLoad(ServerPlayer player, CallbackInfoReturnable<CompoundTag> cir) {
+        CompoundTag playerTag = cir.getReturnValue();
+        JailedVehicles.take(player, playerTag);
+        Connection connection = player == this.directAuth$placingPlayer ? this.directAuth$placingConnection : null;
+        this.directAuth$placingPlayer = null;
+        this.directAuth$placingConnection = null;
+        if (playerTag != null && connection != null) HiddenPositions.onLoad(player, connection, playerTag);
+    }
+
+    /** Solo los guardados en disco llevan la posición real de un jugador escondido. */
+    @Inject(method = "save", at = @At("HEAD"))
+    private void directAuth$beginDiskSave(ServerPlayer player, CallbackInfo ci) {
+        HiddenPositions.beginDiskSave();
+    }
+
+    @Inject(method = "save", at = @At("RETURN"))
+    private void directAuth$endDiskSave(ServerPlayer player, CallbackInfo ci) {
+        HiddenPositions.endDiskSave();
+    }
+
+    /** remove ya lo ha guardado, con el vehículo apartado y la posición real. */
     @Inject(method = "remove", at = @At("TAIL"))
-    private void directAuth$forgetVehicle(ServerPlayer player, CallbackInfo ci) {
+    private void directAuth$forgetJailedState(ServerPlayer player, CallbackInfo ci) {
         JailedVehicles.forget(player);
+        HiddenPositions.forget(player);
     }
 }

@@ -170,13 +170,16 @@ public final class AuthTasks {
     }
 
     /**
-     * Revoca el acceso actual a una cuenta: invalida sus sesiones de gracia y expulsa a todas
-     * las conexiones con ese nombre (en cualquier combinación de mayúsculas), salvo {@code keep}.
-     * Llamar en el hilo del servidor.
+     * Revoca el acceso actual a una cuenta: invalida sus sesiones de gracia, descarta sus datos
+     * pre-cargados y expulsa a todas las conexiones con ese nombre (en cualquier combinación de
+     * mayúsculas), salvo {@code keep}. Llamar en el hilo del servidor.
      */
     public static void revokeAccountAccess(MinecraftServer server, String username, ServerPlayer keep, String kickMessage) {
         LoginManager loginManager = DirectAuth.getLoginManager();
         loginManager.invalidateSessions(username);
+        // La cuenta acaba de cambiar (contraseña, borrada, UUID): una conexión que aún está
+        // entrando no debe usar la copia que se leyó antes (vuelve a leerla o tiene que reconectar)
+        loginManager.getAndRemovePreLoadedData(username);
         for (ServerPlayer player : playersOfAccount(server, username)) {
             if (player == keep) continue;
             // Quitar la autenticación ANTES de desconectar, para que el logout no cree una

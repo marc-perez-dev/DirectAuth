@@ -20,6 +20,7 @@
     "MixinServerPlayerOpenMenu",
     "MixinPlayerList",
     "MixinServerPlayerSave",
+    "MixinServerPlayerChat",
     "MixinNetworkHooksOpenScreen",
     "MixinSimpleChannel",
     "MixinPixelmonSimpleChannel"
