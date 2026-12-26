@@ -126,7 +126,7 @@ public class LangConfig {
     public String errTwoFactorCodeFormat = "§cThe code has 6 digits, for example §e/2fa 123456";
     public String errTwoFactorCodeUsed = "§cThat code was already used. Wait for the next one in your app.";
     // Mientras se ve el QR: una línea corta cada uno (sin partirse con el ancho del chat por defecto)
-    public String msgTwoFactorScan = "§eScan the map with your app, then type §a/2fa <code>";
+    public String msgTwoFactorScanTypeCode = "§eScan the map with your app and type the code in chat.";
     public String msgTwoFactorScanRequired = "§eVerification required to play: scan the map, type the code.";
     public String msgTwoFactorScanRequiredOps = "§eRequired for operators: scan the map and type the code.";
     public String msgTwoFactorEnabled = "§a✓ Two-step verification enabled. From now on, after /login you will be asked for a code from your app.\n§7If you lose your phone, an administrator can turn it off.";
@@ -312,7 +312,7 @@ public class LangConfig {
             errTwoFactorWrongCodeSimple = "§cCódigo incorrecto.";
             errTwoFactorCodeFormat = "§cEl código tiene 6 dígitos, por ejemplo §e/2fa 123456";
             errTwoFactorCodeUsed = "§cEse código ya se ha usado. Espera al siguiente en tu app.";
-            msgTwoFactorScan = "§eEscanea el mapa con tu app y escribe §a/2fa <código>";
+            msgTwoFactorScanTypeCode = "§eEscanea el mapa con tu app y escribe el código en el chat.";
             msgTwoFactorScanRequired = "§eVerificación obligatoria: escanea el mapa y escribe el código.";
             msgTwoFactorScanRequiredOps = "§eExigida a operadores: escanea el mapa y escribe el código.";
             msgTwoFactorEnabled = "§a✓ Verificación en dos pasos activada. A partir de ahora, después de /login se te pedirá un código de tu app.\n§7Si pierdes el móvil, un administrador puede desactivarla.";

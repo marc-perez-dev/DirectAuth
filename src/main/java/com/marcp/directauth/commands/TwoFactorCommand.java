@@ -100,12 +100,14 @@ public class TwoFactorCommand {
     }
 
     /**
-     * Las exigencias de twoFactor ("ops", "everyone") no se aplican en un servidor online-mode
-     * (todos entran por Mojang y DirectAuth no los encierra igual) ni al dueño de una partida local
-     * (reconocido por su conexión, no solo por el nombre: ver {@link AutoLogin#isLocalOwner}).
+     * Las exigencias de twoFactor ("ops", "everyone") no se aplican al dueño de una partida local
+     * (reconocido por su conexión, no solo por el nombre: ver {@link AutoLogin#isLocalOwner}), que
+     * nunca pasa por la jaula. Sí en un servidor online-mode (también un mundo abierto a LAN): sus
+     * jugadores pasan por la jaula igual, y Mojang no es un segundo paso (un token de sesión robado
+     * entra por Mojang).
      */
     public static boolean requirementApplies(MinecraftServer server, GameProfile profile, Connection connection) {
-        return !server.usesAuthentication() && !AutoLogin.isLocalOwner(server, profile, connection);
+        return !AutoLogin.isLocalOwner(server, profile, connection);
     }
 
     /**
@@ -181,8 +183,9 @@ public class TwoFactorCommand {
     /**
      * Enseña el QR (y la clave a mano) del secreto que se está configurando. Solo dos líneas
      * cortas: el chat dibuja una franja oscura por línea que tapa la parte de abajo del mapa.
-     * Quien está en la jaula puede escribir el código en el chat (no lo ve nadie); quien ya juega
-     * tiene que usar /2fa, porque su chat sí lo verían los demás.
+     * El código se puede escribir en el chat, también quien ya juega: no lo ve nadie (en la jaula
+     * lo descarta JailPackets.dropChat; fuera, JailPackets.takeSetupCode), y {@code /2fa <código>}
+     * sigue valiendo.
      */
     private static void showSetup(ServerPlayer player) {
         String secret = DirectAuth.getLoginManager().getOrCreateSetupSecret(player);
@@ -190,7 +193,7 @@ public class TwoFactorCommand {
         QrMap.show(player, uri);
 
         LangConfig lang = lang();
-        String instruction = !DirectAuth.getLoginManager().isSetupRequired(player) ? lang.msgTwoFactorScan
+        String instruction = !DirectAuth.getLoginManager().isSetupRequired(player) ? lang.msgTwoFactorScanTypeCode
             : policy() == TwoFactorPolicy.OPS ? lang.msgTwoFactorScanRequiredOps
             : lang.msgTwoFactorScanRequired;
         send(player, instruction);
@@ -219,20 +222,38 @@ public class TwoFactorCommand {
             context.getSource().sendFailure(Component.literal(lang().errNotPlayer));
             return 0;
         }
-        String raw = StringArgumentType.getString(context, "code");
-        if (submitJailCode(player, raw)) return 1;
+        return submitCode(player, StringArgumentType.getString(context, "code")) ? 1 : 0;
+    }
+
+    /**
+     * {@code /2fa <código>}, o el código que escribe en el chat quien ya juega mientras configura la
+     * verificación en dos pasos (ver {@link #isSetupCode}). Hilo del servidor.
+     * @return false si no esperaba ningún código (y ya se lo dijo).
+     */
+    public static boolean submitCode(ServerPlayer player, String raw) {
+        if (submitJailCode(player, raw)) return true;
         LoginManager loginManager = DirectAuth.getLoginManager();
         if (!loginManager.isAuthenticated(player)) {
             send(player, lang().errNotAuthenticated);
-            return 0;
+            return false;
         }
         String secret = loginManager.getSetupSecret(player);
         if (secret == null) {
             send(player, lang().errTwoFactorNothingPending);
-            return 0;
+            return false;
         }
         confirmSetup(player, secret, raw);
-        return 1;
+        return true;
+    }
+
+    /**
+     * true si un mensaje de chat de un jugador que no está en la jaula es el código de la
+     * verificación en dos pasos que está configurando con /2fa: entonces vale como
+     * {@code /2fa <código>} y no se difunde (JailPackets.takeSetupCode). Hilo de red.
+     */
+    public static boolean isSetupCode(ServerPlayer player, String message) {
+        LoginManager loginManager = DirectAuth.getLoginManager();
+        return loginManager != null && loginManager.getSetupSecret(player) != null && Totp.normalize(message) != null;
     }
 
     /**

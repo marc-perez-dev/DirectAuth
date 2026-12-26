@@ -1,6 +1,7 @@
 package com.marcp.directauth.mixin;
 
 import com.marcp.directauth.auth.MojangVerifiedConnection;
+import com.marcp.directauth.commands.TwoFactorCommand;
 import com.marcp.directauth.events.PlayerRestrictionHandler;
 import com.marcp.directauth.network.JailPackets;
 import net.minecraft.network.Connection;
@@ -19,7 +20,9 @@ import java.util.UUID;
 /**
  * Descarta los paquetes vanilla que un jugador sin autenticar no debe poder enviar (ver
  * JailPackets). Algunos comprueban los permisos por su cuenta (bloques de comandos, dificultad...),
- * y quien entra con el nombre de un op los tiene aunque no haya hecho /login.
+ * y quien entra con el nombre de un op los tiene aunque no haya hecho /login. Tampoco deja pasar a
+ * vanilla handleChat (ni a las mods que lo enganchan) el código de la verificación en dos pasos
+ * que escribe en el chat quien ya juega mientras la configura (JailPackets.takeSetupCode).
  * genericsFtw es el punto por el que pasa cada paquete recibido, en el hilo de red.
  * También guarda qué UUID de Mojang verificó el login de la conexión (MojangVerifiedConnection).
  */
@@ -42,13 +45,18 @@ public abstract class MixinConnection implements MojangVerifiedConnection {
 
     @Inject(method = "genericsFtw", at = @At("HEAD"), cancellable = true)
     private static void directAuth$dropPacketWhileUnauthenticated(Packet<?> packet, PacketListener listener, CallbackInfo ci) {
-        if (listener instanceof ServerGamePacketListenerImpl game && PlayerRestrictionHandler.isRestricted(game.player)) {
+        if (!(listener instanceof ServerGamePacketListenerImpl game)) return;
+        if (PlayerRestrictionHandler.isRestricted(game.player)) {
             if (packet instanceof ServerboundChatPacket chat) {
                 JailPackets.dropChat(game, chat);
                 ci.cancel();
             } else if (!JailPackets.allowed(packet)) {
                 ci.cancel();
             }
+        } else if (packet instanceof ServerboundChatPacket chat && TwoFactorCommand.isSetupCode(game.player, chat.message())) {
+            // El código de /2fa escrito en el chat por quien ya juega: tampoco lo ve nadie
+            JailPackets.takeSetupCode(game, chat);
+            ci.cancel();
         }
     }
 }
