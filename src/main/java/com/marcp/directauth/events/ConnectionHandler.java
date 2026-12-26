@@ -4,6 +4,9 @@ import com.marcp.directauth.DirectAuth;
 import com.marcp.directauth.auth.AuthTasks;
 import com.marcp.directauth.auth.MojangVerifiedConnection;
 import com.marcp.directauth.auth.ConfirmationManager;
+import com.marcp.directauth.auth.LoginManager;
+import com.marcp.directauth.commands.LoginCommand;
+import com.marcp.directauth.commands.TwoFactorCommand;
 import com.marcp.directauth.data.UserData;
 import com.marcp.directauth.network.JailTraffic;
 import net.minecraft.network.chat.Component;
@@ -16,6 +19,7 @@ import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -89,8 +93,6 @@ public class ConnectionHandler {
 
     // Método auxiliar para no duplicar código
     private void processLogin(ServerPlayer player, UserData userData, boolean playedBefore) {
-        boolean isAuthenticated = false;
-
         // Caso Premium: Mojang tiene que haber confirmado ESTA cuenta en el login. La UUID del
         // jugador no lo demuestra: la cuenta juega con la que ya tenía antes del Modo Online.
         boolean premium = userData != null && userData.isPremium();
@@ -114,6 +116,9 @@ public class ConnectionHandler {
             return;
         }
 
+        LoginManager loginManager = DirectAuth.getLoginManager();
+        boolean hasTwoFactor = userData != null && userData.hasTwoFactor();
+
         if (premium) {
             String pending = userData.getPendingPlayerUUID();
             if (pending != null && pending.equalsIgnoreCase(player.getStringUUID())) {
@@ -124,30 +129,58 @@ public class ConnectionHandler {
                     return false;
                 });
             }
-            DirectAuth.getLoginManager().setAuthenticated(player, true);
-            player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgAutoLogin));
-            isAuthenticated = true;
         }
 
-        // INTENTO DE RESTAURACIÓN DE SESIÓN (solo si la cuenta sigue existiendo)
-        if (!isAuthenticated && userData != null) {
-            if (DirectAuth.getLoginManager().tryRestoreSession(player)) {
-                player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgSessionRestored));
-                isAuthenticated = true;
+        // Lo que falta para dejarlo jugar si ya se ha identificado (recibe si su cuenta tiene la
+        // verificación en dos pasos); null = se queda en la jaula hasta /login, /register o el código.
+        BiConsumer<ServerPlayer, Boolean> finish = null;
+        boolean awaitingCode = false;
+
+        // INTENTO DE RESTAURACIÓN DE SESIÓN (solo si la cuenta sigue existiendo): ni contraseña ni
+        // código. Lo autentica finish (con twoFactor "everyone", quizá tras activarla). Una cuenta
+        // premium sin código no la necesita: entra por Mojang como siempre.
+        if (userData != null && (!premium || hasTwoFactor) && loginManager.tryRestoreSession(player)) {
+            loginManager.setAuthenticated(player, false);
+            finish = (p, has) -> {
+                DirectAuth.getLoginManager().setAuthenticated(p, true);
+                p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgSessionRestored));
+                // Si una entrada anterior sin login (p. ej. alguien con su nombre desde otra IP) lo
+                // movió al spawn, su posición real quedó guardada: devolverlo a ella.
+                DirectAuth.getPositionManager().restorePosition(p);
+                // Como tras /login: lo que otras mods le enviaron (o él a ellas) en este mismo
+                // evento de entrada, antes de que DirectAuth lo autenticara
+                PlayerRestrictionHandler.release(p);
+            };
+        } else if (premium) {
+            // Mojang lo ha identificado. Con verificación en dos pasos le falta el código (un
+            // token de sesión robado también pasa por Mojang), salvo desde una IP de confianza.
+            boolean trusted = DirectAuth.getConfig().twoFactorTrustIpDays > 0
+                && userData.isTrustedIp(player.getIpAddress(), System.currentTimeMillis());
+            if (hasTwoFactor && !trusted) {
+                loginManager.awaitCode(player, userData);
+                awaitingCode = true;
+            } else {
+                Long missedAt = userData.getTotpMissedAt();
+                String username = userData.getUsername();
+                finish = (p, has) -> {
+                    DirectAuth.getLoginManager().setAuthenticated(p, true);
+                    p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgAutoLogin));
+                    DirectAuth.getPositionManager().restorePosition(p);
+                    PlayerRestrictionHandler.release(p);
+                    if (has && missedAt != null) LoginCommand.showMissedNotice(p, username, missedAt, true);
+                    TwoFactorCommand.remindOperator(p, has);
+                };
             }
         }
 
-        if (isAuthenticated) {
-            // Si una entrada anterior sin login (p. ej. alguien con su nombre desde otra IP) lo
-            // movió al spawn, su posición real quedó guardada: devolverlo a ella.
-            DirectAuth.getPositionManager().restorePosition(player);
-            // Como tras /login: lo que otras mods le enviaron (o él a ellas) en este mismo evento
-            // de entrada, antes de que DirectAuth lo autenticara
-            PlayerRestrictionHandler.release(player);
+        if (finish != null && !TwoFactorCommand.mustSetUp(player, hasTwoFactor)) {
+            finish.accept(player, hasTwoFactor);
+            return;
         }
 
-        // Si NO está autenticado (usuario nuevo o login pendiente), ocultar coordenadas
-        if (!isAuthenticated) {
+        // Si NO está autenticado (usuario nuevo, login pendiente o le falta activar la
+        // verificación en dos pasos), ocultar coordenadas
+        {
             // Un jugador que nunca ha jugado no tiene una posición que ocultar: se queda donde lo
             // haya puesto el juego o una mod que lo mueve en la primera entrada (a otra dimensión, a
             // una isla...), corra antes o después que DirectAuth.
@@ -175,7 +208,12 @@ public class ConnectionHandler {
             // estado real persiste y se resincronizará al autenticar.
             PlayerRestrictionHandler.hideEffectsFromClient(player);
 
-            if (userData == null) {
+            if (finish != null) {
+                // twoFactor "everyone": sale de la jaula cuando active la verificación en dos pasos
+                TwoFactorCommand.finishOrRequireSetup(player, hasTwoFactor, finish);
+            } else if (awaitingCode) {
+                player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgTwoFactorCodeRequest));
+            } else if (userData == null) {
                 player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgWelcome));
             } else {
                 player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgLoginRequest));
@@ -191,6 +229,25 @@ public class ConnectionHandler {
     @SubscribeEvent
     public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            // Acertó la contraseña (o entró por Mojang) con una cuenta con verificación en dos pasos
+            // pero se fue sin el código (lo echaron por intentos o por tiempo, o abandonó): la
+            // contraseña (o la sesión de Minecraft) está comprometida. Se avisa al dueño en su
+            // próximo login y al admin en el log.
+            LoginManager.AwaitingCode awaiting = DirectAuth.getLoginManager().getAwaitingCode(player);
+            if (awaiting != null) {
+                if (awaiting.viaMojang()) {
+                    DirectAuth.LOGGER.warn("DirectAuth: {} joined through Mojang from {} but did not pass two-step verification",
+                        awaiting.username(), player.getIpAddress());
+                } else {
+                    DirectAuth.LOGGER.warn("DirectAuth: The password of {} was used from {} without passing two-step verification",
+                        awaiting.username(), player.getIpAddress());
+                }
+                DirectAuth.getDatabase().setTwoFactorMissedAsync(awaiting.username(), System.currentTimeMillis()).exceptionally(error -> {
+                    DirectAuth.LOGGER.error("DirectAuth: Could not save the two-step verification notice of {}", awaiting.username(), error);
+                    return false;
+                });
+            }
+
             // SI estaba autenticado, guardamos la sesión temporal
             if (DirectAuth.getLoginManager().isAuthenticated(player)) {
                 DirectAuth.getLoginManager().pauseSession(player);

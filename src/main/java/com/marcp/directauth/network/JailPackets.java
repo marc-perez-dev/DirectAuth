@@ -1,6 +1,8 @@
 package com.marcp.directauth.network;
 
 import com.marcp.directauth.DirectAuth;
+import com.marcp.directauth.auth.Totp;
+import com.marcp.directauth.commands.TwoFactorCommand;
 import com.marcp.directauth.events.PlayerRestrictionHandler;
 import com.marcp.directauth.mixin.ServerGamePacketListenerAccessor;
 import net.minecraft.network.chat.Component;
@@ -114,7 +116,14 @@ public final class JailPackets {
             vanilla.callDetectRateSpam(); // un cliente sin autenticar que inunda el chat también acaba fuera
             // Si /login terminó entre medias, el mensaje ya se descartó, pero no hay que pedirle que se autentique
             if (PlayerRestrictionHandler.isRestricted(player)) {
-                player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgUseCommands));
+                // Cuando le falta el código de su login, o confirmar la verificación en dos pasos
+                // que exige twoFactor "everyone", basta con escribirlo en el chat (no lo ve nadie:
+                // el mensaje ya se ha descartado)
+                if (TwoFactorCommand.expectsJailCode(player) && Totp.normalize(chat.message()) != null) {
+                    TwoFactorCommand.submitJailCode(player, chat.message());
+                } else {
+                    player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgUseCommands));
+                }
             }
         });
     }

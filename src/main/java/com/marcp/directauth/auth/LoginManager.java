@@ -19,6 +19,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 
 /**
  * Estado de autenticación de UNA instancia de servidor. Se crea una nueva en cada arranque
@@ -50,6 +51,22 @@ public class LoginManager {
 
     // Sesiones en periodo de gracia
     private final Map<UUID, GraceSession> graceSessions = new ConcurrentHashMap<>();
+
+    // Verificación en dos pasos (por conexión):
+    // - contraseña (o Mojang) correcta, falta el código de la app (siguen en la jaula);
+    private final Map<UUID, AwaitingCode> awaitingCode = new ConcurrentHashMap<>();
+    // - secreto que se le está enseñando en /2fa, hasta que lo confirme con un código;
+    private final Map<UUID, String> setupSecrets = new ConcurrentHashMap<>();
+    // - con twoFactor "everyone" (o "ops" si es op): ya se identificó, pero su cuenta no tiene la
+    //   verificación en dos pasos y sigue en la jaula hasta activarla; lo que haría su login al
+    //   terminar; recibe el jugador y si su cuenta tiene ya la verificación en dos pasos.
+    private final Map<UUID, BiConsumer<ServerPlayer, Boolean>> requiredSetups = new ConcurrentHashMap<>();
+
+    /**
+     * Identidad ya comprobada de una cuenta con verificación en dos pasos.
+     * @param viaMojang la comprobó Mojang (Modo Online) y no la contraseña.
+     */
+    public record AwaitingCode(String username, String secret, Long missedAt, boolean viaMojang) {}
 
     // Jugadores con una operación de contraseña en curso (hash / DB en otro hilo)
     private final Set<UUID> pendingOperations = ConcurrentHashMap.newKeySet();
@@ -157,7 +174,67 @@ public class LoginManager {
         authenticatedPlayers.remove(player.getUUID());
         connectionTimes.remove(player.getUUID());
         pendingOperations.remove(player.getUUID());
+        awaitingCode.remove(player.getUUID());
+        setupSecrets.remove(player.getUUID());
+        requiredSetups.remove(player.getUUID());
         preLoginCache.remove(accountKey(player)); // Limpiar también la caché al desconectar
+    }
+
+    // --- Verificación en dos pasos ---
+
+    /**
+     * La contraseña (o Mojang, en el Modo Online) era correcta y falta el código. El plazo de
+     * loginTimeout vuelve a empezar: sacar el móvil y abrir la app lleva su tiempo.
+     */
+    public void awaitCode(ServerPlayer player, UserData user) {
+        awaitingCode.put(player.getUUID(), new AwaitingCode(user.getUsername(), user.getTotpSecret(), user.getTotpMissedAt(), user.isPremium()));
+        recordJoin(player);
+    }
+
+    /**
+     * Con twoFactor "everyone" (o "ops" si es op): se identificó, pero tiene que activar la verificación en dos pasos
+     * antes de salir de la jaula. {@code finish} es lo que haría su login al terminar, y se ejecuta
+     * al confirmar la configuración. El plazo de loginTimeout vuelve a empezar.
+     */
+    public void requireSetup(ServerPlayer player, BiConsumer<ServerPlayer, Boolean> finish) {
+        requiredSetups.put(player.getUUID(), finish);
+        recordJoin(player);
+    }
+
+    public boolean isSetupRequired(ServerPlayer player) {
+        return requiredSetups.containsKey(player.getUUID());
+    }
+
+    /** @return lo que queda del login de quien tenía que activarla, o null (y lo olvida). */
+    public BiConsumer<ServerPlayer, Boolean> takeRequiredSetup(ServerPlayer player) {
+        return requiredSetups.remove(player.getUUID());
+    }
+
+    /** @return null si no está esperando un código. */
+    public AwaitingCode getAwaitingCode(ServerPlayer player) {
+        return awaitingCode.get(player.getUUID());
+    }
+
+    public boolean isAwaitingCode(ServerPlayer player) {
+        return awaitingCode.containsKey(player.getUUID());
+    }
+
+    public void clearAwaitingCode(ServerPlayer player) {
+        awaitingCode.remove(player.getUUID());
+    }
+
+    /** Secreto que se está configurando con /2fa (el mismo si lo repite, para no invalidar el QR escaneado). */
+    public String getOrCreateSetupSecret(ServerPlayer player) {
+        return setupSecrets.computeIfAbsent(player.getUUID(), id -> Totp.generateSecret());
+    }
+
+    /** @return null si no está configurando la verificación en dos pasos. */
+    public String getSetupSecret(ServerPlayer player) {
+        return setupSecrets.get(player.getUUID());
+    }
+
+    public void clearSetupSecret(ServerPlayer player) {
+        setupSecrets.remove(player.getUUID());
     }
 
     /**

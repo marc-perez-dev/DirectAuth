@@ -162,7 +162,14 @@ public class PlayerRestrictionHandler {
     }
 
     private static void sendReminder(ServerPlayer player) {
-        player.displayClientMessage(Component.literal(DirectAuth.getConfig().getLang().msgAuthReminder), true);
+        // Con la contraseña ya acertada, solo le falta el código de la app
+        // ... o activar la verificación en dos pasos que exige twoFactor "everyone"
+        String reminder = DirectAuth.getLoginManager().isAwaitingCode(player)
+            ? DirectAuth.getConfig().getLang().msgTwoFactorReminder
+            : DirectAuth.getLoginManager().isSetupRequired(player)
+                ? DirectAuth.getConfig().getLang().msgTwoFactorSetupReminder
+                : DirectAuth.getConfig().getLang().msgAuthReminder;
+        player.displayClientMessage(Component.literal(reminder), true);
     }
 
     // --- (El resto de eventos se mantienen igual que en tu código original) ---
@@ -231,7 +238,8 @@ public class PlayerRestrictionHandler {
                 String cmd = parts.length > 0 ? parts[0] : "";
                 
                 if (!cmd.equalsIgnoreCase("register") && 
-                    !cmd.equalsIgnoreCase("login") && 
+                    !cmd.equalsIgnoreCase("login") &&
+                    !cmd.equalsIgnoreCase("2fa") &&
                     !cmd.equalsIgnoreCase("online")) {
                     event.setCanceled(true);
                     player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgUseCommands));

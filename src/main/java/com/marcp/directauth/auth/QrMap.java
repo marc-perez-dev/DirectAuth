@@ -1,0 +1,74 @@
+package com.marcp.directauth.auth;
+
+import com.marcp.directauth.DirectAuth;
+import com.marcp.directauth.qr.QrCode;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
+import net.minecraft.network.protocol.game.ClientboundMapItemDataPacket;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.material.MapColor;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
+
+/**
+ * Enseña el QR de /2fa en un mapa que SOLO existe en el cliente del jugador: el servidor no crea
+ * ni el mapa ni el objeto, y su inventario no cambia. Así no hay nada que perder si el servidor se
+ * cae, ni un mapa con el secreto que se pueda tirar, guardar en un cofre o enseñar a otros. El
+ * cliente lo pierde en cuanto el servidor le reenvía esa ranura (al cambiar su contenido, o con
+ * {@link #hide}); /2fa lo vuelve a enseñar.
+ */
+public final class QrMap {
+    private QrMap() {}
+
+    // Los mapas reales se numeran desde 0: uno negativo no pisa ninguno en el cliente
+    private static final MapId MAP_ID = new MapId(-2_000_000_000);
+    private static final int SIZE = 128;
+    private static final byte WHITE = MapColor.SNOW.getPackedId(MapColor.Brightness.HIGH);
+    private static final byte BLACK = MapColor.COLOR_BLACK.getPackedId(MapColor.Brightness.LOWEST);
+
+    /** Pone el mapa en la mano del jugador (solo en su cliente). */
+    public static void show(ServerPlayer player, String text) {
+        QrCode qr = QrCode.encodeText(text, QrCode.Ecc.MEDIUM);
+        byte[] colors = render(qr);
+        player.connection.send(new ClientboundMapItemDataPacket(MAP_ID, (byte) 0, true, null,
+            new MapItemSavedData.MapPatch(0, 0, SIZE, SIZE, colors)));
+
+        ItemStack map = new ItemStack(Items.FILLED_MAP);
+        map.set(DataComponents.MAP_ID, MAP_ID);
+        map.set(DataComponents.ITEM_NAME, Component.literal(DirectAuth.getConfig().getLang().txtTwoFactorMapName));
+        player.connection.send(new ClientboundContainerSetSlotPacket(ClientboundContainerSetSlotPacket.PLAYER_INVENTORY, 0,
+            player.getInventory().selected, map));
+    }
+
+    /** Devuelve al cliente lo que de verdad tiene en las ranuras de la barra rápida. */
+    public static void hide(ServerPlayer player) {
+        for (int slot = 0; slot < 9; slot++) {
+            player.connection.send(new ClientboundContainerSetSlotPacket(ClientboundContainerSetSlotPacket.PLAYER_INVENTORY, 0,
+                slot, player.getInventory().getItem(slot).copy()));
+        }
+    }
+
+    /** El QR centrado, con módulos de varios píxeles y un margen blanco (lo necesitan los lectores). */
+    private static byte[] render(QrCode qr) {
+        byte[] colors = new byte[SIZE * SIZE];
+        java.util.Arrays.fill(colors, WHITE);
+        // 4 módulos de margen a cada lado, como pide el estándar
+        int scale = Math.max(1, SIZE / (qr.size + 8));
+        int offset = (SIZE - qr.size * scale) / 2;
+        for (int y = 0; y < qr.size; y++) {
+            for (int x = 0; x < qr.size; x++) {
+                if (!qr.getModule(x, y)) continue;
+                for (int dy = 0; dy < scale; dy++) {
+                    int row = (offset + y * scale + dy) * SIZE;
+                    for (int dx = 0; dx < scale; dx++) {
+                        colors[row + offset + x * scale + dx] = BLACK;
+                    }
+                }
+            }
+        }
+        return colors;
+    }
+}

@@ -17,6 +17,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.world.level.portal.DimensionTransition;
 import net.minecraft.world.phys.Vec3;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.concurrent.CompletableFuture;
 
 
@@ -46,6 +49,17 @@ public class LoginCommand {
             return 0;
         }
         
+        // Ya se identificó y le falta el código, o activar la verificación en dos pasos: repetir
+        // /login no hace falta (y reiniciaría el plazo de loginTimeout una y otra vez)
+        if (loginManager.isAwaitingCode(player)) {
+            player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgTwoFactorCodeRequest));
+            return 0;
+        }
+        if (loginManager.isSetupRequired(player)) {
+            player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgTwoFactorRequired));
+            return 0;
+        }
+
         // Verificar si la cuenta está bloqueada por demasiados intentos (antes de gastar un hash)
         if (loginManager.hasExceededMaxAttempts(player)) {
             player.connection.disconnect(Component.literal(DirectAuth.getConfig().getLang().errMaxAttempts));
@@ -107,9 +121,6 @@ public class LoginCommand {
             return;
         }
 
-        loginManager.recordLoginResult(player, true);
-        loginManager.setAuthenticated(player, true);
-
         // Hash con formato/iteraciones antiguos: regenerarlo ahora que conocemos la contraseña
         if (attempt.check() == PasswordCheck.OK_NEEDS_REHASH) {
             String oldHash = attempt.user().getPasswordHash();
@@ -120,6 +131,53 @@ public class LoginCommand {
                     return false;
                 });
         }
+
+        // Verificación en dos pasos: falta el código de la app. Los fallos NO se borran aún: si
+        // no, acertar la contraseña daría intentos de código nuevos en cada reconexión.
+        UserData user = attempt.user();
+        if (user.hasTwoFactor()) {
+            boolean trusted = DirectAuth.getConfig().twoFactorTrustIpDays > 0
+                && user.isTrustedIp(player.getIpAddress(), System.currentTimeMillis());
+            if (!trusted) {
+                loginManager.awaitCode(player, user);
+                player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgTwoFactorCodeRequest));
+                return;
+            }
+        }
+
+        completeLogin(player, user.getUsername(), user.hasTwoFactor(), user.getTotpMissedAt(), false);
+    }
+
+    /**
+     * Termina un login comprobado (contraseña o Mojang, y el código si la cuenta lo tiene). Con
+     * twoFactor "everyone", una cuenta sin la verificación en dos pasos tiene que activarla antes.
+     * @param missedAt cuándo alguien pasó la contraseña (o Mojang) sin pasar el código, o null.
+     * @param viaMojang la cuenta entra por Mojang (Modo Online), no con contraseña.
+     */
+    public static void completeLogin(ServerPlayer player, String username, boolean hasTwoFactor, Long missedAt, boolean viaMojang) {
+        TwoFactorCommand.finishOrRequireSetup(player, hasTwoFactor,
+            (p, nowHasTwoFactor) -> finishLogin(p, username, nowHasTwoFactor, missedAt, viaMojang));
+    }
+
+    /**
+     * La contraseña (o la sesión de Minecraft) se usó sin pasar el código: está comprometida.
+     * Se avisa una vez al dueño, ya autenticado.
+     */
+    public static void showMissedNotice(ServerPlayer player, String username, long missedAt, boolean viaMojang) {
+        LangConfig lang = DirectAuth.getConfig().getLang();
+        String when = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(missedAt));
+        player.sendSystemMessage(Component.literal(LangConfig.format(viaMojang ? lang.msgTwoFactorMissedMojang : lang.msgTwoFactorMissed, when)));
+        DirectAuth.getDatabase().setTwoFactorMissedAsync(username, null).exceptionally(error -> {
+            DirectAuth.LOGGER.warn("DirectAuth: Could not clear the two-step verification notice of {}", username, error);
+            return false;
+        });
+    }
+
+    private static void finishLogin(ServerPlayer player, String username, boolean hasTwoFactor, Long missedAt, boolean viaMojang) {
+        LoginManager loginManager = DirectAuth.getLoginManager();
+        LangConfig lang = DirectAuth.getConfig().getLang();
+        loginManager.recordLoginResult(player, true);
+        loginManager.setAuthenticated(player, true);
 
         // [CAMBIO CLAVE] Lógica de Retorno Inteligente
         boolean restored = DirectAuth.getPositionManager().restorePosition(player);
@@ -139,6 +197,11 @@ public class LoginCommand {
         // Liberar ancla de restricción y resincronizar efectos
         PlayerRestrictionHandler.release(player);
 
-        player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgAuthenticated));
+        player.sendSystemMessage(Component.literal(viaMojang ? lang.msgAutoLogin : lang.msgAuthenticated));
+
+        if (missedAt != null) showMissedNotice(player, username, missedAt, viaMojang);
+
+        // Un op sin segundo factor es lo que más daño hace si le roban la cuenta
+        TwoFactorCommand.remindOperator(player, hasTwoFactor);
     }
 }

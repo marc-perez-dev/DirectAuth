@@ -35,6 +35,26 @@ public class ModConfig {
     public int registrationDelay = 1; // 1 second wait before registering
     public int maxAccountsPerIP = 5;  // Max 5 accounts per IP
 
+    // --- Two-step verification (/2fa) ---
+    // Name the authenticator app shows next to the account. Empty = the server's MOTD.
+    public String twoFactorIssuer = "";
+    // Days the code is not asked again from the IP where it was last entered (0 = always ask).
+    // Off by default: whoever shares the IP (a sibling, a friend at home) is who most often knows
+    // the password.
+    public int twoFactorTrustIpDays = 0;
+    // Who must have two-step verification:
+    //   "disabled" = nobody can set it up (accounts that already have it keep it and can turn it off),
+    //   "optional" = each player decides,
+    //   "ops"      = operators without it (also Online Mode ones) don't leave the login jail until they set it up,
+    //   "everyone" = nobody leaves the login jail without it.
+    public String twoFactor = TwoFactorPolicy.OPTIONAL.configValue();
+
+    /** Política de {@link #twoFactor}; un valor desconocido cuenta como "optional" (avisado al cargar). */
+    public TwoFactorPolicy twoFactorPolicy() {
+        TwoFactorPolicy policy = TwoFactorPolicy.parse(twoFactor);
+        return policy != null ? policy : TwoFactorPolicy.OPTIONAL;
+    }
+
     // --- Other mods ---
     // Ids por defecto de las listas de otras mods, con la versión de estos valores por defecto en la
     // que se añadió cada uno. Una config escrita con una versión anterior recibe al cargarse los que
@@ -101,6 +121,11 @@ public class ModConfig {
                 addNewDefaults(config.deferredScreenPayloads, DEFAULT_SCREEN_PAYLOADS, config.otherModsDefaultsVersion);
                 addNewDefaults(config.heldPayloadExceptions, DEFAULT_HELD_EXCEPTIONS, config.otherModsDefaultsVersion);
                 config.otherModsDefaultsVersion = OTHER_MODS_DEFAULTS;
+            }
+
+            if (TwoFactorPolicy.parse(config.twoFactor) == null) {
+                com.marcp.directauth.DirectAuth.LOGGER.warn("DirectAuth: Unknown twoFactor value '{}' in {}; using \"optional\". Valid values: disabled, optional, ops, everyone",
+                    config.twoFactor, configPath.getFileName());
             }
 
             config.save(configPath); // Guardar para actualizar campos nuevos (y quitar los que ya no existen)

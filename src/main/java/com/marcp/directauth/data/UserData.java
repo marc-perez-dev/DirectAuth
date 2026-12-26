@@ -15,6 +15,14 @@ public class UserData {
     // playerUUID cuando Mojang confirma al dueño al entrar. Hasta entonces, quien hizo /online sin
     // ser el dueño no consigue nada: si un admin le quita el Modo Online, se borra.
     private String pendingPlayerUUID;
+    // Verificación en dos pasos (TOTP). null = desactivada. Base32, como lo enseñan las apps.
+    private String totpSecret;
+    // IP en la que no se pide el código hasta totpTrustedUntil (ms), si el admin lo permite
+    // (twoFactorTrustIpDays). Las dos null si no hay ninguna.
+    private String totpTrustedIp;
+    private Long totpTrustedUntil;
+    // Cuándo alguien escribió bien la contraseña pero no pasó el código (ms), para avisar al dueño
+    private Long totpMissedAt;
     
     // Constructor para nuevos usuarios
     public UserData(String username, String passwordHash) {
@@ -43,6 +51,19 @@ public class UserData {
     public void setOnlineUUID(String uuid) { this.onlineUUID = uuid; }
     public void setPlayerUUID(String uuid) { this.playerUUID = uuid; }
     public void setPendingPlayerUUID(String uuid) { this.pendingPlayerUUID = uuid; }
+
+    public String getTotpSecret() { return totpSecret; }
+    public boolean hasTwoFactor() { return totpSecret != null; }
+    public Long getTotpMissedAt() { return totpMissedAt; }
+    public void setTotpSecret(String secret) { this.totpSecret = secret; }
+    public void setTotpTrustedIp(String ip) { this.totpTrustedIp = ip; }
+    public void setTotpTrustedUntil(Long until) { this.totpTrustedUntil = until; }
+    public void setTotpMissedAt(Long at) { this.totpMissedAt = at; }
+
+    /** true si no hay que pedir el código a quien entra desde esta IP (ver twoFactorTrustIpDays). */
+    public boolean isTrustedIp(String ip, long nowMillis) {
+        return totpTrustedIp != null && totpTrustedUntil != null && totpTrustedIp.equals(ip) && nowMillis < totpTrustedUntil;
+    }
 
     /**
      * UUID con la que entra la cuenta cuando Mojang ha confirmado a su dueño (o, si no es premium,
