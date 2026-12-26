@@ -178,6 +178,8 @@ public class LoginManager {
     /**
      * Limpia el estado de la CONEXIÓN. Los intentos fallidos y el cooldown son de la cuenta
      * y se conservan a propósito: si no, reconectar reiniciaría el límite de intentos.
+     * La caché de pre-carga tampoco se toca: quien sale ya consumió su entrada al entrar al mundo,
+     * y la que hubiera sería la de otra conexión de la cuenta que aún está entrando.
      */
     public void removePlayer(ServerPlayer player) {
         authenticatedPlayers.remove(player.getUUID());
@@ -187,7 +189,6 @@ public class LoginManager {
         setupSecrets.remove(player.getUUID());
         requiredSetups.remove(player.getUUID());
         qrViews.remove(player.getUUID());
-        preLoginCache.remove(accountKey(player)); // Limpiar también la caché al desconectar
     }
 
     // --- Verificación en dos pasos ---
@@ -298,8 +299,21 @@ public class LoginManager {
     }
 
     /**
+     * true si esta conexión podría recuperar la sesión de gracia guardada para su UUID (misma
+     * cuenta, misma IP, sin caducar), sin gastarla ni cambiar nada. Para decidir antes de que el
+     * jugador entre al mundo; quien la recupera es {@link #tryRestoreSession}.
+     */
+    public boolean canRestoreSession(UUID uuid, String ip, String username) {
+        GraceSession session = graceSessions.get(uuid);
+        return session != null
+            && System.currentTimeMillis() <= session.expirationTime()
+            && session.accountKey().equals(accountKey(username))
+            && session.ipAddress().equals(ip);
+    }
+
+    /**
      * Se llama cuando el jugador entra.
-     * Intenta recuperar la sesión si la IP coincide y hay tiempo.
+     * Intenta recuperar la sesión si es de su cuenta, la IP coincide y hay tiempo.
      */
     public boolean tryRestoreSession(ServerPlayer player) {
         UUID uuid = player.getUUID();
@@ -314,7 +328,13 @@ public class LoginManager {
             return false; // Caducó
         }
 
-        // 2. Chequeo de IP (CRÍTICO DE SEGURIDAD)
+        // 2. La sesión es de la cuenta que la dejó, no de su UUID: otra cuenta puede jugar ahora
+        // con esa UUID (/directauth uuid). Tampoco se borra: sigue siendo de su dueño.
+        if (!session.accountKey().equals(accountKey(player))) {
+            return false;
+        }
+
+        // 3. Chequeo de IP (CRÍTICO DE SEGURIDAD)
         // Si no coincide NO borramos la sesión: si no, cualquiera podría anular la del
         // dueño legítimo simplemente entrando con su nombre desde otra IP.
         String currentIp = player.getIpAddress();
@@ -323,7 +343,7 @@ public class LoginManager {
             return false;
         }
 
-        // 3. Restaurar
+        // 4. Restaurar
         graceSessions.remove(uuid);
         setAuthenticated(player, true);
         return true;

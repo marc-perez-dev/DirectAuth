@@ -225,13 +225,12 @@ public final class UuidCommand {
 
             // Quien esté conectado con la cuenta con otra UUID: que vuelva a entrar. Lo que guarde
             // al salir se queda bajo esa UUID. Una entrada a medias tampoco debe usar la cuenta
-            // pre-cargada con la UUID anterior.
+            // pre-cargada con la UUID anterior (revokeAccountAccess la descarta).
             ServerPlayer keep = null;
             for (ServerPlayer player : AuthTasks.playersOfAccount(server, username)) {
                 if (player.getStringUUID().equalsIgnoreCase(uuid)) keep = player;
             }
             AuthTasks.revokeAccountAccess(server, username, keep, lang.msgAdminUuidKick);
-            DirectAuth.getLoginManager().getAndRemovePreLoadedData(username);
 
             source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdminUuidSet, username, uuid)), true);
             if (PlayerFiles.lastSaved(server, uuid) == null) {

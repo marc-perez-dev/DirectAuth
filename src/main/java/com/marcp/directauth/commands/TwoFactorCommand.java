@@ -2,6 +2,7 @@ package com.marcp.directauth.commands;
 
 import com.marcp.directauth.DirectAuth;
 import com.marcp.directauth.auth.AuthTasks;
+import com.marcp.directauth.auth.AutoLogin;
 import com.marcp.directauth.auth.LoginManager;
 import com.marcp.directauth.auth.LoginManager.AwaitingCode;
 import com.marcp.directauth.auth.QrMap;
@@ -16,6 +17,7 @@ import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.network.Connection;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
@@ -99,10 +101,11 @@ public class TwoFactorCommand {
 
     /**
      * Las exigencias de twoFactor ("ops", "everyone") no se aplican en un servidor online-mode
-     * (todos entran por Mojang y DirectAuth no los encierra igual) ni al dueño de una partida local.
+     * (todos entran por Mojang y DirectAuth no los encierra igual) ni al dueño de una partida local
+     * (reconocido por su conexión, no solo por el nombre: ver {@link AutoLogin#isLocalOwner}).
      */
-    public static boolean requirementApplies(MinecraftServer server, GameProfile profile) {
-        return !server.usesAuthentication() && !server.isSingleplayerOwner(profile);
+    public static boolean requirementApplies(MinecraftServer server, GameProfile profile, Connection connection) {
+        return !server.usesAuthentication() && !AutoLogin.isLocalOwner(server, profile, connection);
     }
 
     /**
@@ -144,15 +147,24 @@ public class TwoFactorCommand {
      * "everyone" a todos, con "ops" a los ops (que lo sean en el momento de entrar).
      */
     public static boolean mustSetUp(ServerPlayer player, boolean hasTwoFactor) {
-        return !hasTwoFactor && isRequired(player);
+        return mustSetUp(player.getServer(), player.getGameProfile(), player.connection.getConnection(), hasTwoFactor);
+    }
+
+    /** Igual, antes de que el jugador tenga su conexión de juego (al cargarlo en PlayerList.placeNewPlayer). */
+    public static boolean mustSetUp(MinecraftServer server, GameProfile profile, Connection connection, boolean hasTwoFactor) {
+        return !hasTwoFactor && isRequired(server, profile, connection);
     }
 
     /** true si twoFactor exige a este jugador tener la verificación en dos pasos. */
     private static boolean isRequired(ServerPlayer player) {
+        return isRequired(player.getServer(), player.getGameProfile(), player.connection.getConnection());
+    }
+
+    private static boolean isRequired(MinecraftServer server, GameProfile profile, Connection connection) {
         TwoFactorPolicy policy = policy();
         boolean required = policy == TwoFactorPolicy.EVERYONE
-            || (policy == TwoFactorPolicy.OPS && player.getServer().getPlayerList().isOp(player.getGameProfile()));
-        return required && requirementApplies(player.getServer(), player.getGameProfile());
+            || (policy == TwoFactorPolicy.OPS && server.getPlayerList().isOp(profile));
+        return required && requirementApplies(server, profile, connection);
     }
 
     /**
@@ -361,6 +373,9 @@ public class TwoFactorCommand {
                 return;
             }
             send(p, lang().msgTwoFactorEnabled);
+            // Otra conexión de la cuenta que aún está entrando la leyó sin verificación en dos
+            // pasos: que no entre por Mojang sin el código (vuelve a leerla o tiene que reconectar)
+            loginManager.getAndRemovePreLoadedData(username);
             // Si era obligatoria para salir de la jaula, ahora termina su login
             BiConsumer<ServerPlayer, Boolean> finish = loginManager.takeRequiredSetup(p);
             if (finish != null) finish.accept(p, true);

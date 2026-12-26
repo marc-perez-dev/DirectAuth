@@ -53,6 +53,9 @@ public class PlayerRestrictionHandler {
     /** Levanta las restricciones de un jugador que acaba de autenticarse. */
     public static void release(ServerPlayer player) {
         removeAnchor(player);
+        // Si entró escondido en el spawn, el login ya lo ha devuelto a su posición real: sus
+        // guardados ya no tienen que escribirla por él
+        HiddenPositions.forget(player);
         // El vehículo en el que salió, apartado mientras estaba sin autenticar (con la posición ya
         // restaurada, como en PlayerList.placeNewPlayer)
         JailedVehicles.restore(player);

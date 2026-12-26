@@ -165,9 +165,9 @@ public class PremiumCommand {
                         return;
                     }
                     // Al volver a entrar, con Mojang, jugará con otra UUID: como tras /directauth uuid,
-                    // lo que hiciera conectado se guardaría en el jugador que deja. Que vuelva a entrar.
+                    // lo que hiciera conectado se guardaría en el jugador que deja. Que vuelva a entrar
+                    // (revokeAccountAccess también descarta la cuenta pre-cargada de una entrada a medias).
                     AuthTasks.revokeAccountAccess(current.getServer(), username, null, lang.msgOnlineMojangPlayerKick);
-                    DirectAuth.getLoginManager().getAndRemovePreLoadedData(username);
                 }
             }
         });
