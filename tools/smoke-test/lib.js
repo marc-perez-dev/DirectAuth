@@ -335,6 +335,44 @@ function verifiesLikeOldVersions (storedHash, password) {
   return expected.length === actual.length && expected.equals(actual)
 }
 
+// --- Verificación en dos pasos: el bot hace de app de autenticación (RFC 6238, SHA1, 30 s, 6 dígitos) ---
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+function base32Decode (s) {
+  let bits = 0; let value = 0; const out = []
+  for (const c of s.replace(/[\s=]/g, '').toUpperCase()) {
+    value = ((value << 5) | B32.indexOf(c)) & 0xffff; bits += 5
+    if (bits >= 8) { out.push((value >>> (bits - 8)) & 0xff); bits -= 8 }
+  }
+  return Buffer.from(out)
+}
+const stepNow = () => Math.floor(Date.now() / 30000)
+function totpAt (secret, step) {
+  const counter = Buffer.alloc(8)
+  counter.writeBigUInt64BE(BigInt(step))
+  const h = require('crypto').createHmac('sha1', base32Decode(secret)).update(counter).digest()
+  const o = h[h.length - 1] & 0x0f
+  return String((h.readUInt32BE(o) & 0x7fffffff) % 1000000).padStart(6, '0')
+}
+// Último paso usado por secreto: el servidor no acepta dos veces el mismo paso (ni uno anterior)
+const usedSteps = new Map()
+/**
+ * Código válido que no se ha usado: el del paso actual o, si ya se usó, el siguiente (el servidor
+ * acepta ±1 paso). Solo espera si ya se usaron los dos. Marca el paso como usado.
+ */
+async function nextCode (secret) {
+  const want = Math.max((usedSteps.get(secret) ?? -Infinity) + 1, stepNow())
+  while (want > stepNow() + 1) await sleep(250)
+  usedSteps.set(secret, want)
+  return totpAt(secret, want)
+}
+/** Código de 6 dígitos que no vale ahora (distinto de los de la ventana ±1). */
+function wrongCode (secret) {
+  const valid = [-1, 0, 1].map((d) => totpAt(secret, stepNow() + d))
+  let c = 123456
+  while (valid.includes(String(c))) c++
+  return String(c)
+}
+
 function schemaVersion () {
   return db('PRAGMA user_version')[0].user_version
 }
@@ -348,5 +386,5 @@ module.exports = {
   RUN, WORLD, CFG_DIR, sleep, strip, lang, re, join, send, expect, expectNo, expectKick, expectConnected,
   quit, quitAll, waitGone, rcon, closeRcon, db, user, readConfig, setConfig, offlineUUID, serverLogSince, serverLogSize,
   test, summary, assert, posOf, dimOf, countItem, near, verifiesLikeOldVersions, schemaVersion, dbBackups,
-  sendPayload, received, datestLog, premium, notPremium
+  sendPayload, received, datestLog, premium, notPremium, totpAt, nextCode, wrongCode
 }

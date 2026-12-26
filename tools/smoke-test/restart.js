@@ -90,7 +90,7 @@ async function register (name, ip) {
       // Copia automática al actualizar una base de datos de una versión anterior
       const backups = T.dbBackups()
       T.assert(backups.length === 1, `expected one automatic backup, got ${backups}`)
-      T.assert(T.schemaVersion() === 3, `schema not upgraded: ${T.schemaVersion()}`)
+      T.assert(T.schemaVersion() === 4, `schema not upgraded: ${T.schemaVersion()}`)
       const { DatabaseSync } = require('node:sqlite')
       const copy = new DatabaseSync(path.join(T.CFG_DIR, backups[0]), { readOnly: true })
       const copied = copy.prepare('SELECT COUNT(*) AS c FROM users').get().c
@@ -118,7 +118,9 @@ async function register (name, ip) {
         ['RegA', PW], // registrada con esta versión
         ['OldTen', 'legacy1'], // hash de la 1.0.0 actualizado por esta versión
         ['OldDev', 'legacy1'], // hash de 3 partes normalizado por esta versión
-        ['Lock', 'newpass1'] // contraseña cambiada con /directauth resetpass en esta versión
+        ['Lock', 'newpass1'], // contraseña cambiada con /directauth resetpass en esta versión
+        // Con verificación en dos pasos: una versión anterior no la conoce y solo pide la contraseña
+        ['TfaKeep', PW]
       ]
       let ip = 130
       for (const [name, pw] of accounts) {
@@ -131,12 +133,22 @@ async function register (name, ip) {
     })
   } else if (phase === 're-upgrade') {
     await T.test('re-upgrade: back on this version, no new backup and logins still work', async () => {
-      T.assert(T.schemaVersion() === 3, `schema ${T.schemaVersion()}`)
+      T.assert(T.schemaVersion() === 4, `schema ${T.schemaVersion()}`)
       T.assert(T.dbBackups().length === 1, `backups: ${T.dbBackups()}`)
       const b = await joinOk('RegA', '127.0.0.140')
       await T.expect(b, L.msgLoginRequest)
       T.send(b, `/login ${PW}`)
       await T.expect(b, L.msgAuthenticated)
+      // La versión anterior no tocó la verificación en dos pasos: vuelve a pedirse el código
+      const secret = T.user('TfaKeep').totpSecret
+      T.assert(secret, 'TfaKeep lost its two-step verification')
+      const k = await joinOk('TfaKeep', '127.0.0.141')
+      await T.expect(k, L.msgLoginRequest)
+      T.send(k, `/login ${PW}`)
+      await T.expect(k, L.msgTwoFactorCodeRequest)
+      await T.sleep(1100)
+      T.send(k, `/2fa ${await T.nextCode(secret)}`)
+      await T.expect(k, L.msgAuthenticated)
     })
   } else if (phase === 'tr') {
     await T.test('turkish locale: legacy rows lowercased with the system locale are still found', async () => {
