@@ -162,6 +162,32 @@ async function register (name, ip) {
       T.send(k, `/2fa ${await T.nextCode(secret)}`)
       await T.expect(k, L.msgAuthenticated)
     })
+  } else if (phase === 'online-mode') {
+    // Servidor online-mode (ONLINE_MODE=true en server.sh): también pasan por la jaula, y Mojang
+    // no es un segundo paso, así que twoFactor "everyone" se exige igual
+    await T.test('online-mode server: with twoFactor "everyone" a new player stays in the jail until the code', async () => {
+      const NAME = 'TfaOnlineSrv'
+      const SECRET_RX = /([A-Z2-7]{4}(?: [A-Z2-7]{4}){7})/
+      await T.premium(NAME, '5c1e3a9f-7b2d-4e61-9a8c-0d4f2b6e1a73')
+      await T.setConfig({ twoFactor: 'everyone' })
+      try {
+        const b = await joinOk(NAME, '127.0.0.103')
+        await T.expect(b, L.msgWelcome)
+        await T.sleep(1100)
+        T.send(b, `/register ${PW}`)
+        await T.expect(b, L.msgTwoFactorScanRequired)
+        const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+        T.send(b, '/me jailed_online')
+        await T.expect(b, L.msgUseCommands)
+        T.send(b, `/2fa ${await T.nextCode(secret)}`)
+        await T.expect(b, L.msgTwoFactorEnabled)
+        // Control positivo: ya fuera de la jaula
+        T.send(b, '/me free_online')
+        await T.expect(b, /free_online/)
+      } finally {
+        await T.setConfig({ twoFactor: 'optional' })
+      }
+    })
   } else if (phase === 'tr') {
     await T.test('turkish locale: legacy rows lowercased with the system locale are still found', async () => {
       const lc = await T.rcon('directauth reload')

@@ -74,7 +74,7 @@ rewrite them.
 | File | What it does |
 |---|---|
 | `tests.js` | Tests against a running server (registration, login, lockout, jail, position hidden at join, respawn, sessions, admin commands, two-step verification, Online Mode, legacy hashes, config, RCON, races, other mods' packets and menus, vanilla op packets). |
-| `restart.js` | Phases that need restarts: shutdown with a `/login` in flight, positions surviving a restart, automatic database backup when upgrading an older schema, corrupt `positions.json`, legacy `DirectAuth_users.json` import, malformed config at startup, downgrade and re-upgrade, Turkish locale. |
+| `restart.js` | Phases that need restarts: shutdown with a `/login` in flight, positions surviving a restart, automatic database backup when upgrading an older schema, corrupt `positions.json`, legacy `DirectAuth_users.json` import, malformed config at startup, downgrade and re-upgrade, an `online-mode=true` server (`ONLINE_MODE=true` in `server.sh`), Turkish locale. |
 | `lib.js` | Helpers: bots, message expectations, RCON, SQLite, player state, test-mod payloads. |
 | `server.sh` | Starts the server like `runServer` but in `runs/smoke-test/`, without GUI, with the console read from the `console` FIFO. |
 | `common.sh`, `run-all.sh`, `restart-run.sh`, `up.sh`, `down.sh` | Orchestration. |

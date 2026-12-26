@@ -23,6 +23,11 @@ if ! grep -q '^eula=true' "$GAME/eula.txt" 2>/dev/null; then
   exit 1
 fi
 cp "$HERE/server.properties" "$GAME/server.properties"
+# ONLINE_MODE=true: servidor online-mode (los bots entran confirmados por el servidor de sesión
+# falso de lib.js, premium())
+if [ "$ONLINE_MODE" = true ]; then
+  sed -i 's/^online-mode=false$/online-mode=true/' "$GAME/server.properties"
+fi
 
 # Mismo comando que el script de ModDevGradle, pero en runs/smoke-test, sin GUI, con una
 # propiedad marcadora para encontrar el proceso (pgrep) sin confundirlo con otro runServer/runClient

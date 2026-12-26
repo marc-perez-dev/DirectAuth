@@ -60,7 +60,7 @@ const chatLines = (b) => b.msgs.slice(b.mark).filter((m) =>
 /** Activa la verificación en dos pasos de un jugador autenticado. Devuelve el secreto. */
 async function enable2fa (b) {
   T.send(b, '/2fa')
-  await T.expect(b, L.msgTwoFactorScan)
+  await T.expect(b, L.msgTwoFactorScanTypeCode)
   const line = await T.expect(b, SECRET_RX)
   const secret = line.match(SECRET_RX)[1].replace(/ /g, '')
   T.send(b, `/2fa ${await nextCode(secret)}`)
@@ -596,7 +596,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     b._client.on('map', (p) => maps.push(p))
     b._client.on('set_slot', (p) => slots.push(p))
     T.send(b, '/2fa')
-    await T.expect(b, L.msgTwoFactorScan)
+    await T.expect(b, L.msgTwoFactorScanTypeCode)
     const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
     await T.sleep(300)
     // Dos líneas cortas: más tapan la parte de abajo del mapa
@@ -651,6 +651,38 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await T.expect(b, L.msgTwoFactorEnabled)
     await say('qr_after_confirm')
     await T.expect(b, /qr_after_confirm/)
+    await T.quit(other)
+  })
+
+  await test('2fa: during setup a code typed in the chat counts as /2fa <code> and reaches nobody; other chat still goes out', async () => {
+    const b = await register('TfaChatCode', '127.0.0.182')
+    const other = await register('TfaChatSeen', '127.0.0.183')
+    const CODE_RX = /\d{3} ?\d{3}/
+    const say = async (text) => { other.mark = other.msgs.length; T.send(b, text); await T.expect(other, new RegExp(text)) }
+    // Control: sin configuración pendiente, el chat le llega al otro
+    await say('chat_before_setup')
+    T.send(b, '/2fa')
+    const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+    await T.rcon('datest clear')
+    other.mark = other.msgs.length
+    // Lo que no es un código sale como siempre, aunque esté configurándola
+    await say('not_a_code_during_setup')
+    // Código incorrecto: lo mismo que /2fa <código> (no se activa) y no le llega a nadie
+    const from = b.msgs.length
+    T.send(b, wrongCode(secret))
+    await T.expect(b, L.errTwoFactorWrongCodeSimple)
+    T.assert(T.user('TfaChatCode').totpSecret == null, 'enabled with a wrong code typed in the chat')
+    // El correcto, con un espacio en medio como lo enseñan algunas apps
+    const code = await nextCode(secret)
+    T.send(b, `${code.slice(0, 3)} ${code.slice(3)}`)
+    await T.expect(b, L.msgTwoFactorEnabled)
+    T.assert(T.user('TfaChatCode').totpSecret === secret, 'secret not stored')
+    await T.expectNo(other, CODE_RX, 800)
+    // Ni respuestas de la jaula ni su propio mensaje de vuelta
+    T.assert(!b.msgs.slice(from).some((m) => T.re(L.msgUseCommands).test(m) || CODE_RX.test(m)), `unexpected reply: ${JSON.stringify(b.msgs.slice(from))}`)
+    T.assert(!(await T.datestLog('TfaChatCode')).some((e) => e.startsWith('chat:') && CODE_RX.test(e)), 'a mod saw a code typed in the chat')
+    // Ya configurada: 6 cifras en el chat vuelven a ser chat normal
+    await say('654 321')
     await T.quit(other)
   })
 
