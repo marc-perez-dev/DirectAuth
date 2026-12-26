@@ -62,8 +62,8 @@ public final class HiddenPositions {
 
     private static final Map<UUID, Real> hidden = new ConcurrentHashMap<>();
 
-    // Mayor que 0 mientras PlayerList.save escribe un jugador en disco (en ese hilo). Otros guardados
-    // (p. ej. /data get entity) muestran dónde está de verdad la entidad: el spawn.
+    // Mayor que 0 mientras PlayerList.save escribe un jugador en disco (PlayerDataStorage.save, en ese
+    // hilo). Otros guardados (p. ej. /data get entity) muestran dónde está de verdad la entidad: el spawn.
     private static final ThreadLocal<int[]> savingToDisk = ThreadLocal.withInitial(() -> new int[1]);
 
     private HiddenPositions() {
@@ -137,11 +137,12 @@ public final class HiddenPositions {
     }
 
     /**
-     * Principio y final de un guardado en disco del jugador (PlayerList.save, MixinPlayerList):
-     * solo ahí se escribe la posición real. En 1.20.1 no hay MixinExtras (@WrapMethod), así que van
-     * en dos inyecciones, al principio y en cada return; PlayerList.save no deja escapar
-     * excepciones (PlayerDataStorage.save las captura, y las estadísticas y los logros solo pueden
-     * fallar con IOException, que también capturan).
+     * Principio y final de un guardado en disco del jugador (la llamada a PlayerDataStorage.save
+     * dentro de PlayerList.save, MixinPlayerList): solo ahí se escribe la posición real. En 1.20.1
+     * no hay MixinExtras (@WrapMethod con try/finally), así que van en dos inyecciones, justo antes
+     * y justo después de esa llamada. PlayerDataStorage.save captura cualquier Exception, así que
+     * el final siempre llega; el resto de PlayerList.save sí puede lanzar (PlayerAdvancements.save
+     * deja escapar una JsonIOException) y por eso queda fuera de la marca.
      */
     public static void beginDiskSave() {
         savingToDisk.get()[0]++;

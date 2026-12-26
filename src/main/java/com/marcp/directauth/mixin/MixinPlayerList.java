@@ -20,7 +20,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * Forge 1.20.1 no incluye MixinExtras: en vez de envolver la llamada a load dentro de
  * placeNewPlayer (@WrapOperation, con su conexión como argumento) y el método save (@WrapMethod),
  * se guarda la conexión al principio de placeNewPlayer para usarla al final de load, y el guardado
- * en disco se marca al principio y al final de save.
+ * en disco se marca justo antes y justo después de la llamada a playerIo.save dentro de save.
  */
 @Mixin(PlayerList.class)
 public abstract class MixinPlayerList {
@@ -54,13 +54,23 @@ public abstract class MixinPlayerList {
         if (playerTag != null && connection != null) HiddenPositions.onLoad(player, connection, playerTag);
     }
 
-    /** Solo los guardados en disco llevan la posición real de un jugador escondido. */
-    @Inject(method = "save", at = @At("HEAD"))
+    /**
+     * Solo los guardados en disco llevan la posición real de un jugador escondido. Se marca solo la
+     * llamada a playerIo.save dentro de save, el único paso que serializa al jugador:
+     * PlayerDataStorage.save captura cualquier Exception, así que el final siempre se ejecuta. El
+     * resto de save sí puede lanzar (en PlayerAdvancements.save, Gson convierte la IOException de la
+     * escritura en una JsonIOException que nadie captura), y sin try/finally una marca abierta desde
+     * HEAD se quedaría puesta para siempre en el hilo del servidor.
+     */
+    @Inject(method = "save", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/level/storage/PlayerDataStorage;save(Lnet/minecraft/world/entity/player/Player;)V"))
     private void directAuth$beginDiskSave(ServerPlayer player, CallbackInfo ci) {
         HiddenPositions.beginDiskSave();
     }
 
-    @Inject(method = "save", at = @At("RETURN"))
+    @Inject(method = "save", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/level/storage/PlayerDataStorage;save(Lnet/minecraft/world/entity/player/Player;)V",
+        shift = At.Shift.AFTER))
     private void directAuth$endDiskSave(ServerPlayer player, CallbackInfo ci) {
         HiddenPositions.endDiskSave();
     }
