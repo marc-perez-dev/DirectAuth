@@ -83,6 +83,18 @@ public class DirectAuthCommand {
         // 6. Show or change the UUID an account plays with (Admin)
         root.then(UuidCommand.node());
 
+        // 7. Show or turn off two-step verification of an account (Admin): for a lost phone
+        root.then(Commands.literal("2fa")
+            .requires(s -> s.hasPermission(4))
+            .executes(ctx -> usage(ctx, DirectAuth.getConfig().getLang().errAdminUsage2fa))
+            .then(Commands.argument("user", StringArgumentType.string())
+                .executes(DirectAuthCommand::twoFactorStatus)
+                .then(Commands.literal("off")
+                    .executes(DirectAuthCommand::twoFactorOff)
+                )
+            )
+        );
+
         dispatcher.register(root);
     }
 
@@ -111,6 +123,10 @@ public class DirectAuthCommand {
 
         // Reaplicar el intervalo de limpieza de sesiones (init() es idempotente: reprograma la tarea)
         DirectAuth.getLoginManager().init(DirectAuth.getConfig().sessionCleanupInterval);
+
+        // twoFactor puede haber cambiado: quien esperaba a activar la verificación en dos pasos
+        // porque era obligatoria termina su login
+        TwoFactorCommand.releaseIfNoLongerRequired(context.getSource().getServer());
 
         context.getSource().sendSuccess(() -> Component.literal(
             DirectAuth.getConfig().getLang().msgConfigReloaded
@@ -273,6 +289,49 @@ public class DirectAuthCommand {
             source.sendSuccess(() -> Component.literal(
                 LangConfig.format(DirectAuth.getConfig().getLang().msgAdminResetSuccess, username)
             ), true);
+        });
+        return 1;
+    }
+
+    private static int twoFactorStatus(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        String username = StringArgumentType.getString(context, "user");
+
+        AuthTasks.finish(source, DirectAuth.getDatabase().getUserAsync(username), userData -> {
+            LangConfig lang = DirectAuth.getConfig().getLang();
+            if (userData == null) {
+                source.sendFailure(Component.literal(LangConfig.format(lang.errAdminUserNotFound, username)));
+                return;
+            }
+            String message = userData.hasTwoFactor()
+                ? LangConfig.format(lang.msgAdmin2faOn, username, username)
+                : LangConfig.format(lang.msgAdmin2faOff, username);
+            source.sendSuccess(() -> Component.literal(message), false);
+        });
+        return 1;
+    }
+
+    /** Para quien perdió el móvil: vuelve a entrar solo con su contraseña. */
+    private static int twoFactorOff(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        String username = StringArgumentType.getString(context, "user");
+
+        AuthTasks.finish(source, DirectAuth.getDatabase().disableTwoFactorAsync(username, null, 0), disabled -> {
+            LangConfig lang = DirectAuth.getConfig().getLang();
+            if (!disabled) {
+                // No existe, o no la tenía: se distingue para el mensaje
+                AuthTasks.finish(source, DirectAuth.getDatabase().getUserAsync(username), userData -> source.sendFailure(Component.literal(userData == null
+                    ? LangConfig.format(lang.errAdminUserNotFound, username)
+                    : LangConfig.format(lang.msgAdmin2faOff, username))));
+                return;
+            }
+            TwoFactorCommand.accountLostTwoFactor(source.getServer(), username);
+            for (ServerPlayer player : AuthTasks.playersOfAccount(source.getServer(), username)) {
+                // Uno que esperaba el código ya no tiene que darlo: que vuelva a hacer /login
+                DirectAuth.getLoginManager().clearAwaitingCode(player);
+                player.sendSystemMessage(Component.literal(lang.msgTwoFactorDisabledByAdmin));
+            }
+            source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdmin2faDisabled, username)), true);
         });
         return 1;
     }

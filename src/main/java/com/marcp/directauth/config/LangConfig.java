@@ -118,6 +118,39 @@ public class LangConfig {
     public String msgConfirmOption = "§6/directauth confirm %s";
     public String msgUuidPending = "§7From their next join verified by Mojang: §f%s §7(chosen in /online)";
 
+    // --- Two-step verification (/2fa) ---
+    public String msgTwoFactorCodeRequest = "§eThis account has two-step verification. Type the 6-digit code from your authenticator app in the chat, or use §a/2fa <code>§e.";
+    public String msgTwoFactorReminder = "§cType the code from your authenticator app: /2fa <code>";
+    public String errTwoFactorWrongCode = "§cWrong code (%d/%d attempts).";
+    public String errTwoFactorWrongCodeSimple = "§cWrong code.";
+    public String errTwoFactorCodeFormat = "§cThe code has 6 digits, for example §e/2fa 123456";
+    public String errTwoFactorCodeUsed = "§cThat code was already used. Wait for the next one in your app.";
+    // Mientras se ve el QR: una línea corta cada uno (sin partirse con el ancho del chat por defecto)
+    public String msgTwoFactorScanTypeCode = "§eScan the map with your app and type the code in chat.";
+    public String msgTwoFactorScanRequired = "§eVerification required to play: scan the map, type the code.";
+    public String msgTwoFactorScanRequiredOps = "§eRequired for operators: scan the map and type the code.";
+    public String msgTwoFactorEnabled = "§a✓ Two-step verification enabled. From now on, after /login you will be asked for a code from your app.\n§7If you lose your phone, an administrator can turn it off.";
+    public String msgTwoFactorStatusOn = "§aTwo-step verification is on for your account. To turn it off: §e/2fa off <code>";
+    public String msgTwoFactorDisabled = "§eTwo-step verification disabled. Your account is protected by your password only.";
+    public String errTwoFactorNotEnabled = "§cTwo-step verification is not on for your account. Use §e/2fa§c to set it up.";
+    public String msgTwoFactorRequired = "§eThis server requires two-step verification. Set it up to start playing.";
+    public String msgTwoFactorSetupReminder = "§cSet up two-step verification: scan the map and type /2fa <code>";
+    public String errTwoFactorDisabledOnServer = "§cTwo-step verification is turned off on this server.";
+    public String errTwoFactorRequiredOnServer = "§cThis server requires two-step verification: it cannot be turned off.";
+    public String msgTwoFactorMissedMojang = "§c⚠ On %s someone joined with your Minecraft account but did not pass two-step verification. If it wasn't you, your Minecraft session may have been stolen: change your Microsoft account password and sign out of all devices.";
+    public String errTwoFactorNothingPending = "§cThere is no code to enter. Use §e/2fa§c to set up two-step verification.";
+    public String msgTwoFactorMissed = "§c⚠ On %s someone typed your password correctly but did not pass two-step verification. If it wasn't you, change your password now with §e/changepassword§c.";
+    public String msgTwoFactorDisabledByAdmin = "§eAn administrator turned off two-step verification for your account.";
+    public String msgOpNoTwoFactor = "§eYou are an operator: protect your account with two-step verification using §a/2fa§e.";
+    public String msgConfirmCodeRequest = "§e⚠️ Confirmation Required!\n§7You are about to perform a sensitive action.\n§7Type §6/directauth confirm <code>§7 with the code from your authenticator app to proceed.";
+    public String msgTwoFactorSetupRaceKick = "§eTwo-step verification was just turned on for this account from another connection.\n§ePlease rejoin and log in.";
+    public String txtTwoFactorMapName ="Two-step verification";
+    public String txtTwoFactorKeyHover = "Can't scan it? Click to copy the key and add it by hand in the app";
+    public String errAdminUsage2fa = "§cUsage: /directauth 2fa <user> [off]";
+    public String msgAdmin2faOn = "§a%s has two-step verification enabled. To turn it off: §6/directauth 2fa %s off";
+    public String msgAdmin2faOff = "§7%s does not have two-step verification.";
+    public String msgAdmin2faDisabled = "§a✓ Two-step verification disabled for %s.";
+
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     /**
@@ -271,6 +304,38 @@ public class LangConfig {
             msgUuidCaseNote = "(si entra con el nombre exactamente como lo has escrito)";
             msgConfirmOption = "§6/directauth confirm %s";
             msgUuidPending = "§7Desde su próxima entrada verificada por Mojang: §f%s §7(elegida en /online)";
+
+            // --- Verificación en dos pasos (/2fa) ---
+            msgTwoFactorCodeRequest = "§eEsta cuenta tiene verificación en dos pasos. Escribe en el chat el código de 6 dígitos de tu app de autenticación, o usa §a/2fa <código>§e.";
+            msgTwoFactorReminder = "§cEscribe el código de tu app de autenticación: /2fa <código>";
+            errTwoFactorWrongCode = "§cCódigo incorrecto (%d/%d intentos).";
+            errTwoFactorWrongCodeSimple = "§cCódigo incorrecto.";
+            errTwoFactorCodeFormat = "§cEl código tiene 6 dígitos, por ejemplo §e/2fa 123456";
+            errTwoFactorCodeUsed = "§cEse código ya se ha usado. Espera al siguiente en tu app.";
+            msgTwoFactorScanTypeCode = "§eEscanea el mapa con tu app y escribe el código en el chat.";
+            msgTwoFactorScanRequired = "§eVerificación obligatoria: escanea el mapa y escribe el código.";
+            msgTwoFactorScanRequiredOps = "§eExigida a operadores: escanea el mapa y escribe el código.";
+            msgTwoFactorEnabled = "§a✓ Verificación en dos pasos activada. A partir de ahora, después de /login se te pedirá un código de tu app.\n§7Si pierdes el móvil, un administrador puede desactivarla.";
+            msgTwoFactorStatusOn = "§aTu cuenta tiene la verificación en dos pasos activada. Para desactivarla: §e/2fa off <código>";
+            msgTwoFactorDisabled = "§eVerificación en dos pasos desactivada. Tu cuenta queda protegida solo por tu contraseña.";
+            errTwoFactorNotEnabled = "§cTu cuenta no tiene la verificación en dos pasos. Usa §e/2fa§c para activarla.";
+            msgTwoFactorRequired = "§eEste servidor exige la verificación en dos pasos. Actívala para empezar a jugar.";
+            msgTwoFactorSetupReminder = "§cActiva la verificación en dos pasos: escanea el mapa y escribe /2fa <código>";
+            errTwoFactorDisabledOnServer = "§cLa verificación en dos pasos está desactivada en este servidor.";
+            errTwoFactorRequiredOnServer = "§cEste servidor exige la verificación en dos pasos: no se puede desactivar.";
+            msgTwoFactorMissedMojang = "§c⚠ El %s alguien entró con tu cuenta de Minecraft, pero no pasó la verificación en dos pasos. Si no fuiste tú, puede que te hayan robado la sesión de Minecraft: cambia la contraseña de tu cuenta Microsoft y cierra la sesión en todos los dispositivos.";
+            errTwoFactorNothingPending = "§cNo hay ningún código que introducir. Usa §e/2fa§c para activar la verificación en dos pasos.";
+            msgTwoFactorMissed = "§c⚠ El %s alguien escribió bien tu contraseña, pero no pasó la verificación en dos pasos. Si no fuiste tú, cámbiala ahora con §e/changepassword§c.";
+            msgTwoFactorDisabledByAdmin = "§eUn administrador ha desactivado la verificación en dos pasos de tu cuenta.";
+            msgOpNoTwoFactor = "§eEres operador: protege tu cuenta con la verificación en dos pasos usando §a/2fa§e.";
+            msgConfirmCodeRequest = "§e⚠️ ¡Confirmación Requerida!\n§7Estás a punto de realizar una acción delicada.\n§7Escribe §6/directauth confirm <código>§7 con el código de tu app de autenticación para proceder.";
+            msgTwoFactorSetupRaceKick = "§eSe acaba de activar la verificación en dos pasos de esta cuenta desde otra conexión.\n§eVuelve a entrar e inicia sesión.";
+            txtTwoFactorMapName ="Verificación en dos pasos";
+            txtTwoFactorKeyHover = "¿No puedes escanearlo? Haz clic para copiar la clave y añádela a mano en la app";
+            errAdminUsage2fa = "§cUso: /directauth 2fa <usuario> [off]";
+            msgAdmin2faOn = "§a%s tiene la verificación en dos pasos activada. Para desactivarla: §6/directauth 2fa %s off";
+            msgAdmin2faOff = "§7%s no tiene la verificación en dos pasos.";
+            msgAdmin2faDisabled = "§a✓ Verificación en dos pasos desactivada para %s.";
 
             // --- Session Messages ---
             msgSessionRestored = "§aBienvenido de nuevo. Sesión restaurada automáticamente.";

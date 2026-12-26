@@ -19,6 +19,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 
 /**
  * Estado de autenticación de UNA instancia de servidor. Se crea una nueva en cada arranque
@@ -50,6 +51,31 @@ public class LoginManager {
 
     // Sesiones en periodo de gracia
     private final Map<UUID, GraceSession> graceSessions = new ConcurrentHashMap<>();
+
+    // Verificación en dos pasos (por conexión):
+    // - contraseña (o Mojang) correcta, falta el código de la app (siguen en la jaula);
+    private final Map<UUID, AwaitingCode> awaitingCode = new ConcurrentHashMap<>();
+    // - secreto que se le está enseñando en /2fa, hasta que lo confirme con un código;
+    private final Map<UUID, String> setupSecrets = new ConcurrentHashMap<>();
+    // - con twoFactor "everyone" (o "ops" si es op): ya se identificó, pero su cuenta no tiene la
+    //   verificación en dos pasos y sigue en la jaula hasta activarla; lo que haría su login al
+    //   terminar; recibe el jugador y si su cuenta tiene ya la verificación en dos pasos.
+    private final Map<UUID, BiConsumer<ServerPlayer, Boolean>> requiredSetups = new ConcurrentHashMap<>();
+    // - tiene el QR en pantalla (ranura de la barra rápida donde está y desde cuándo): no recibe
+    //   chat de jugadores, que lo taparía
+    private final Map<UUID, QrView> qrViews = new ConcurrentHashMap<>();
+
+    private record QrView(int slot, long since) {}
+
+    // El servidor no sabe si el cliente perdió el mapa (una resincronización de esa ranura): pasado
+    // este tiempo vuelve a recibir el chat aunque no haya cambiado de ranura
+    private static final long QR_VIEW_MAX_MS = 2 * 60 * 1000L;
+
+    /**
+     * Identidad ya comprobada de una cuenta con verificación en dos pasos.
+     * @param viaMojang la comprobó Mojang (Modo Online) y no la contraseña.
+     */
+    public record AwaitingCode(String username, String secret, Long missedAt, boolean viaMojang) {}
 
     // Jugadores con una operación de contraseña en curso (hash / DB en otro hilo)
     private final Set<UUID> pendingOperations = ConcurrentHashMap.newKeySet();
@@ -152,12 +178,105 @@ public class LoginManager {
     /**
      * Limpia el estado de la CONEXIÓN. Los intentos fallidos y el cooldown son de la cuenta
      * y se conservan a propósito: si no, reconectar reiniciaría el límite de intentos.
+     * La caché de pre-carga tampoco se toca: quien sale ya consumió su entrada al entrar al mundo,
+     * y la que hubiera sería la de otra conexión de la cuenta que aún está entrando.
      */
     public void removePlayer(ServerPlayer player) {
         authenticatedPlayers.remove(player.getUUID());
         connectionTimes.remove(player.getUUID());
         pendingOperations.remove(player.getUUID());
-        preLoginCache.remove(accountKey(player)); // Limpiar también la caché al desconectar
+        awaitingCode.remove(player.getUUID());
+        setupSecrets.remove(player.getUUID());
+        requiredSetups.remove(player.getUUID());
+        qrViews.remove(player.getUUID());
+    }
+
+    // --- Verificación en dos pasos ---
+
+    /**
+     * La contraseña (o Mojang, en el Modo Online) era correcta y falta el código. El plazo de
+     * loginTimeout vuelve a empezar: sacar el móvil y abrir la app lleva su tiempo.
+     */
+    public void awaitCode(ServerPlayer player, UserData user) {
+        awaitingCode.put(player.getUUID(), new AwaitingCode(user.getUsername(), user.getTotpSecret(), user.getTotpMissedAt(), user.isPremium()));
+        recordJoin(player);
+    }
+
+    /**
+     * Con twoFactor "everyone" (o "ops" si es op): se identificó, pero tiene que activar la verificación en dos pasos
+     * antes de salir de la jaula. {@code finish} es lo que haría su login al terminar, y se ejecuta
+     * al confirmar la configuración. El plazo de loginTimeout vuelve a empezar.
+     */
+    public void requireSetup(ServerPlayer player, BiConsumer<ServerPlayer, Boolean> finish) {
+        requiredSetups.put(player.getUUID(), finish);
+        recordJoin(player);
+    }
+
+    public boolean isSetupRequired(ServerPlayer player) {
+        return requiredSetups.containsKey(player.getUUID());
+    }
+
+    /** @return lo que queda del login de quien tenía que activarla, o null (y lo olvida). */
+    public BiConsumer<ServerPlayer, Boolean> takeRequiredSetup(ServerPlayer player) {
+        return requiredSetups.remove(player.getUUID());
+    }
+
+    /** @return null si no está esperando un código. */
+    public AwaitingCode getAwaitingCode(ServerPlayer player) {
+        return awaitingCode.get(player.getUUID());
+    }
+
+    public boolean isAwaitingCode(ServerPlayer player) {
+        return awaitingCode.containsKey(player.getUUID());
+    }
+
+    public void clearAwaitingCode(ServerPlayer player) {
+        awaitingCode.remove(player.getUUID());
+    }
+
+    /** Secreto que se está configurando con /2fa (el mismo si lo repite, para no invalidar el QR escaneado). */
+    public String getOrCreateSetupSecret(ServerPlayer player) {
+        return setupSecrets.computeIfAbsent(player.getUUID(), id -> Totp.generateSecret());
+    }
+
+    /** @return null si no está configurando la verificación en dos pasos. */
+    public String getSetupSecret(ServerPlayer player) {
+        return setupSecrets.get(player.getUUID());
+    }
+
+    public void clearSetupSecret(ServerPlayer player) {
+        setupSecrets.remove(player.getUUID());
+        qrViews.remove(player.getUUID());
+    }
+
+    /** QrMap acaba de poner el QR en esta ranura de su barra rápida (vuelve a empezar si ya lo tenía). */
+    public void startQrView(ServerPlayer player, int slot) {
+        qrViews.put(player.getUUID(), new QrView(slot, System.currentTimeMillis()));
+    }
+
+    public void endQrView(ServerPlayer player) {
+        qrViews.remove(player.getUUID());
+    }
+
+    /**
+     * true si tiene el QR en pantalla: sigue en la ranura donde se le puso y no han pasado
+     * {@link #QR_VIEW_MAX_MS}. Al cambiar de ranura lo quita el paquete de ranura seleccionada;
+     * aquí se vuelve a mirar por si la cambió otra cosa (un comando, otra mod). Hilo del servidor.
+     */
+    public boolean isViewingQr(ServerPlayer player) {
+        QrView view = qrViews.get(player.getUUID());
+        if (view == null) return false;
+        if (player.getInventory().selected != view.slot() || System.currentTimeMillis() - view.since() > QR_VIEW_MAX_MS) {
+            qrViews.remove(player.getUUID(), view);
+            return false;
+        }
+        return true;
+    }
+
+    /** El jugador ha seleccionado otra ranura: si era la del QR, ya no lo está mirando. */
+    public void onSelectedSlotChanged(ServerPlayer player) {
+        QrView view = qrViews.get(player.getUUID());
+        if (view != null && player.getInventory().selected != view.slot()) qrViews.remove(player.getUUID(), view);
     }
 
     /**
@@ -180,8 +299,21 @@ public class LoginManager {
     }
 
     /**
+     * true si esta conexión podría recuperar la sesión de gracia guardada para su UUID (misma
+     * cuenta, misma IP, sin caducar), sin gastarla ni cambiar nada. Para decidir antes de que el
+     * jugador entre al mundo; quien la recupera es {@link #tryRestoreSession}.
+     */
+    public boolean canRestoreSession(UUID uuid, String ip, String username) {
+        GraceSession session = graceSessions.get(uuid);
+        return session != null
+            && System.currentTimeMillis() <= session.expirationTime()
+            && session.accountKey().equals(accountKey(username))
+            && session.ipAddress().equals(ip);
+    }
+
+    /**
      * Se llama cuando el jugador entra.
-     * Intenta recuperar la sesión si la IP coincide y hay tiempo.
+     * Intenta recuperar la sesión si es de su cuenta, la IP coincide y hay tiempo.
      */
     public boolean tryRestoreSession(ServerPlayer player) {
         UUID uuid = player.getUUID();
@@ -196,7 +328,13 @@ public class LoginManager {
             return false; // Caducó
         }
 
-        // 2. Chequeo de IP (CRÍTICO DE SEGURIDAD)
+        // 2. La sesión es de la cuenta que la dejó, no de su UUID: otra cuenta puede jugar ahora
+        // con esa UUID (/directauth uuid). Tampoco se borra: sigue siendo de su dueño.
+        if (!session.accountKey().equals(accountKey(player))) {
+            return false;
+        }
+
+        // 3. Chequeo de IP (CRÍTICO DE SEGURIDAD)
         // Si no coincide NO borramos la sesión: si no, cualquiera podría anular la del
         // dueño legítimo simplemente entrando con su nombre desde otra IP.
         String currentIp = player.getIpAddress();
@@ -205,7 +343,7 @@ public class LoginManager {
             return false;
         }
 
-        // 3. Restaurar
+        // 4. Restaurar
         graceSessions.remove(uuid);
         setAuthenticated(player, true);
         return true;

@@ -8,6 +8,7 @@ import com.marcp.directauth.commands.ChangePasswordCommand;
 import com.marcp.directauth.commands.DirectAuthCommand;
 import com.marcp.directauth.commands.UnregisterCommand;
 import com.marcp.directauth.commands.LogoutCommand;
+import com.marcp.directauth.commands.TwoFactorCommand;
 import com.marcp.directauth.config.ModConfig;
 import com.marcp.directauth.data.DatabaseManager;
 import com.marcp.directauth.data.PositionManager;
@@ -55,6 +56,7 @@ public class DirectAuth implements ModInitializer {
         UnregisterCommand.register(dispatcher);
         DirectAuthCommand.register(dispatcher); // Reemplaza a PremiumAdminCommand
         LogoutCommand.register(dispatcher);
+        TwoFactorCommand.register(dispatcher);
     }
     
     public static void initDatabase(Path worldPath) {

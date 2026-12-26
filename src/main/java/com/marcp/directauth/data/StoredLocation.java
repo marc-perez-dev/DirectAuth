@@ -33,13 +33,14 @@ public class StoredLocation {
     }
 
     public static StoredLocation fromPlayer(ServerPlayer player) {
+        return fromPlayerAt(player, player.level().dimension().location().toString(),
+            player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot());
+    }
+
+    /** El estado del jugador con otra posición (la real de un jugador escondido en el spawn, ver HiddenPositions). */
+    public static StoredLocation fromPlayerAt(ServerPlayer player, String dimension, double x, double y, double z, float yRot, float xRot) {
         return new StoredLocation(
-            player.level().dimension().location().toString(),
-            player.getX(),
-            player.getY(),
-            player.getZ(),
-            player.getYRot(),
-            player.getXRot(),
+            dimension, x, y, z, yRot, xRot,
             player.getHealth(),           // Guardar Vida
             player.getFoodData().getFoodLevel(), // Guardar Hambre
             player.getFoodData().getSaturationLevel(),

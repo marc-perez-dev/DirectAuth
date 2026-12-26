@@ -1,6 +1,7 @@
 package com.marcp.directauth.mixin;
 
 import com.marcp.directauth.auth.MojangVerifiedConnection;
+import com.marcp.directauth.commands.TwoFactorCommand;
 import com.marcp.directauth.events.PlayerRestrictionHandler;
 import com.marcp.directauth.network.JailPackets;
 import com.marcp.directauth.network.JailTraffic;
@@ -21,7 +22,9 @@ import java.util.UUID;
 /**
  * Descarta los paquetes vanilla que un jugador sin autenticar no debe poder enviar (ver
  * JailPackets). Algunos comprueban los permisos por su cuenta (bloques de comandos, dificultad...),
- * y quien entra con el nombre de un op los tiene aunque no haya hecho /login.
+ * y quien entra con el nombre de un op los tiene aunque no haya hecho /login. Tampoco deja pasar a
+ * vanilla handleChat (ni a las mods que lo enganchan) el código de la verificación en dos pasos
+ * que escribe en el chat quien ya juega mientras la configura (JailPackets.takeSetupCode).
  * genericsFtw es el punto por el que pasa cada paquete recibido, en el hilo de red.
  * Los paquetes de otras mods que envía su cliente se retienen aquí (ver JailTraffic), antes de que
  * Fabric API se los pase a la mod (al principio de handleCustomPayload) y antes de cualquier otra
@@ -59,6 +62,10 @@ public abstract class MixinConnection implements MojangVerifiedConnection {
             } else if (!JailPackets.allowed(packet)) {
                 ci.cancel();
             }
+        } else if (packet instanceof ServerboundChatPacket chat && TwoFactorCommand.isSetupCode(game.player, chat.message())) {
+            // El código de /2fa escrito en el chat por quien ya juega: tampoco lo ve nadie
+            JailPackets.takeSetupCode(game, chat);
+            ci.cancel();
         }
     }
 }

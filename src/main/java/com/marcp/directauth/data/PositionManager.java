@@ -105,9 +105,14 @@ public class PositionManager {
     }
     
     public void savePosition(ServerPlayer player) {
+        savePosition(player, StoredLocation.fromPlayer(player));
+    }
+
+    /** Guarda esta posición del jugador (p. ej. la real de un jugador escondido en el spawn). */
+    public void savePosition(ServerPlayer player, StoredLocation location) {
         // Solo guardamos si no tenemos ya una posición (para no sobrescribir la original con el spawn)
         if (!positions.containsKey(player.getUUID())) {
-            positions.put(player.getUUID(), StoredLocation.fromPlayer(player));
+            positions.put(player.getUUID(), location);
             saveDatabase();
         }
     }

@@ -1,6 +1,8 @@
 package com.marcp.directauth.network;
 
 import com.marcp.directauth.DirectAuth;
+import com.marcp.directauth.auth.Totp;
+import com.marcp.directauth.commands.TwoFactorCommand;
 import com.marcp.directauth.events.PlayerRestrictionHandler;
 import com.marcp.directauth.mixin.ServerGamePacketListenerAccessor;
 import net.minecraft.network.chat.Component;
@@ -47,6 +49,7 @@ import net.minecraft.server.network.ServerGamePacketListenerImpl;
 
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Paquetes vanilla que se aceptan de un jugador en la jaula; el resto se descartan. Es una lista
@@ -91,12 +94,44 @@ public final class JailPackets {
     /**
      * Mensaje de chat (no un comando) de un jugador en la jaula: no lo ve nadie, ni siquiera otras
      * mods que leen el chat antes de ServerChatEvent (la IA de aldeanos de MCA engancha el principio
-     * de handleChat y lo envía a un servicio externo). Se valida como en vanilla handleChat, sin
-     * difundirlo: así los mensajes vistos y la cadena de mensajes firmados del servidor avanzan
-     * igual que en el cliente, y el chat sigue funcionando tras /login (con el chat firmado, un
-     * eslabón sin avanzar rechazaría su siguiente mensaje). Hilo de red.
+     * de handleChat y lo envía a un servicio externo). Se valida sin difundirlo (swallowChat), así
+     * que el chat sigue funcionando tras /login. Hilo de red.
      */
     public static void dropChat(ServerGamePacketListenerImpl connection, ServerboundChatPacket chat) {
+        swallowChat(connection, chat, player -> {
+            // Si /login terminó entre medias, el mensaje ya se descartó, pero no hay que pedirle que se autentique
+            if (PlayerRestrictionHandler.isRestricted(player)) {
+                // Cuando le falta el código de su login, o confirmar la verificación en dos pasos
+                // que exige twoFactor "everyone", basta con escribirlo en el chat (no lo ve nadie:
+                // el mensaje ya se ha descartado)
+                if (TwoFactorCommand.expectsJailCode(player) && Totp.normalize(chat.message()) != null) {
+                    TwoFactorCommand.submitJailCode(player, chat.message());
+                } else {
+                    player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgUseCommands));
+                }
+            }
+        });
+    }
+
+    /**
+     * Código escrito en el chat por un jugador que ya juega mientras configura la verificación en
+     * dos pasos con /2fa ({@code TwoFactorCommand.isSetupCode}): vale como {@code /2fa <código>} y
+     * no lo ve nadie, por lo mismo que dropChat (ni las mods que leen el chat ni los puentes con
+     * Discord). Hilo de red.
+     */
+    public static void takeSetupCode(ServerGamePacketListenerImpl connection, ServerboundChatPacket chat) {
+        // Si la configuración terminó entre medias, el mensaje tampoco se difunde: /2fa <código>
+        // diría que no hay nada pendiente, y eso es lo que se le dice
+        swallowChat(connection, chat, player -> TwoFactorCommand.submitCode(player, chat.message()));
+    }
+
+    /**
+     * Valida un mensaje de chat como vanilla handleChat, sin difundirlo: así los mensajes vistos y
+     * la cadena de mensajes firmados del servidor avanzan igual que en el cliente (con el chat
+     * firmado, un eslabón sin avanzar rechazaría su siguiente mensaje), y cuenta para el límite de
+     * spam de vanilla. Después ejecuta {@code then} en el hilo del servidor. Hilo de red.
+     */
+    private static void swallowChat(ServerGamePacketListenerImpl connection, ServerboundChatPacket chat, Consumer<ServerPlayer> then) {
         ServerGamePacketListenerAccessor vanilla = (ServerGamePacketListenerAccessor) connection;
         Optional<LastSeenMessages> lastSeen = vanilla.callUnpackAndApplyLastSeen(chat.lastSeenMessages());
         if (lastSeen.isEmpty()) return; // vanilla ya ha desconectado
@@ -112,10 +147,7 @@ public final class JailPackets {
                 return;
             }
             vanilla.callDetectRateSpam(); // un cliente sin autenticar que inunda el chat también acaba fuera
-            // Si /login terminó entre medias, el mensaje ya se descartó, pero no hay que pedirle que se autentique
-            if (PlayerRestrictionHandler.isRestricted(player)) {
-                player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgUseCommands));
-            }
+            then.accept(player);
         });
     }
 

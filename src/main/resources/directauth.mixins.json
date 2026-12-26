@@ -16,6 +16,7 @@
     "ServerGamePacketListenerAccessor",
     "MixinPlayerList",
     "MixinServerPlayerSave",
+    "MixinServerPlayerChat",
     "MixinCommands",
     "MixinLivingEntityHeal",
     "MixinPlayerDamage",

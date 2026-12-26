@@ -87,16 +87,24 @@ public class RegisterCommand {
             case IP_LIMIT_REACHED ->
                 player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().errIpLimitReached));
             case OK -> {
-                // Autenticar automáticamente (la cuenta ya está guardada)
-                DirectAuth.getLoginManager().setAuthenticated(player, true);
+                // Si tiene que activar la verificación en dos pasos, la línea del QR ya dice que
+                // sigue (y cada línea de chat de más tapa el mapa)
+                if (!TwoFactorCommand.mustSetUp(player, false)) {
+                    player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgRegistered));
+                }
+                // Con twoFactor "everyone" (o "ops", si ya es op), antes de salir de la jaula tiene
+                // que activar la verificación en dos pasos
+                TwoFactorCommand.finishOrRequireSetup(player, false, (p, hasTwoFactor) -> {
+                    // Autenticar automáticamente (la cuenta ya está guardada)
+                    DirectAuth.getLoginManager().setAuthenticated(p, true);
 
-                // Restaurar posición original si existe (por si se movió al spawn al entrar)
-                DirectAuth.getPositionManager().restorePosition(player);
-                // Liberar ancla de restricción y resincronizar efectos
-                PlayerRestrictionHandler.release(player);
+                    // Restaurar posición original si existe (por si se movió al spawn al entrar)
+                    DirectAuth.getPositionManager().restorePosition(p);
+                    // Liberar ancla de restricción y resincronizar efectos
+                    PlayerRestrictionHandler.release(p);
 
-                player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgRegistered));
-                player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgPremiumEnableHint));
+                    p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgPremiumEnableHint));
+                });
             }
         }
     }

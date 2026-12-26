@@ -35,7 +35,7 @@ public class DatabaseManager {
      * Súbela con cada cambio de esquema: al arrancar con una base de datos de una versión
      * anterior se guarda antes una copia automática (ver {@link #backupBeforeUpgrade}).
      */
-    private static final int SCHEMA_VERSION = 3;
+    private static final int SCHEMA_VERSION = 4;
     private static final DateTimeFormatter BACKUP_TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
 
     private final Path dbPath;
@@ -109,7 +109,12 @@ public class DatabaseManager {
                         "registrationIp TEXT, " + // Nueva columna
                         "offlineUUID TEXT, " +
                         "playerUUID TEXT, " +
-                        "pendingPlayerUUID TEXT" +
+                        "pendingPlayerUUID TEXT, " +
+                        "totpSecret TEXT, " +
+                        "totpLastStep INTEGER, " +
+                        "totpTrustedIp TEXT, " +
+                        "totpTrustedUntil INTEGER, " +
+                        "totpMissedAt INTEGER" +
                         ");");
 
                 // MIGRACIÓN PARA SERVIDORES ANTIGUOS
@@ -143,6 +148,18 @@ public class DatabaseManager {
                     LOGGER.info("DirectAuth: Database updated (pendingPlayerUUID column added).");
                 } catch (SQLException ignored) {
                     // La columna ya existe, no hacemos nada.
+                }
+
+                // Verificación en dos pasos (ver UserData). Las versiones anteriores ignoran estas
+                // columnas: con ellas, las cuentas entran solo con la contraseña.
+                for (String column : new String[] {"totpSecret TEXT", "totpLastStep INTEGER", "totpTrustedIp TEXT",
+                        "totpTrustedUntil INTEGER", "totpMissedAt INTEGER"}) {
+                    try {
+                        stmt.execute("ALTER TABLE users ADD COLUMN " + column + ";");
+                        LOGGER.info("DirectAuth: Database updated ({} column added).", column.substring(0, column.indexOf(' ')));
+                    } catch (SQLException ignored) {
+                        // La columna ya existe, no hacemos nada.
+                    }
                 }
 
                 if (storedVersion < SCHEMA_VERSION) {
@@ -266,10 +283,13 @@ public class DatabaseManager {
         });
     }
 
-    /** Cambia solo la contraseña. @return true si la cuenta existía. */
+    /**
+     * Cambia solo la contraseña (y olvida el aviso de que la anterior se usó sin pasar la
+     * verificación en dos pasos: ya no sirve). @return true si la cuenta existía.
+     */
     public CompletableFuture<Boolean> updatePasswordAsync(String username, String passwordHash) {
         return submit(() -> {
-            String sql = "UPDATE users SET passwordHash = ? WHERE " + KEY_MATCH;
+            String sql = "UPDATE users SET passwordHash = ?, totpMissedAt = NULL WHERE " + KEY_MATCH;
             try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
                 pstmt.setString(1, passwordHash);
                 bindKey(pstmt, 2, username);
@@ -361,6 +381,96 @@ public class DatabaseManager {
         });
     }
 
+    // --- Verificación en dos pasos ---
+
+    /**
+     * Activa la verificación en dos pasos con un secreto que el jugador acaba de confirmar con el
+     * código del paso {@code usedStep}. @return false si la cuenta ya no existe o ya la tenía.
+     */
+    public CompletableFuture<Boolean> enableTwoFactorAsync(String username, String secret, long usedStep, String trustedIp, Long trustedUntil) {
+        return submit(() -> {
+            String sql = "UPDATE users SET totpSecret = ?, totpLastStep = ?, totpTrustedIp = ?, totpTrustedUntil = ?, totpMissedAt = NULL WHERE "
+                    + KEY_MATCH + " AND totpSecret IS NULL";
+            try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+                pstmt.setString(1, secret);
+                pstmt.setLong(2, usedStep);
+                pstmt.setString(3, trustedIp);
+                setNullableLong(pstmt, 4, trustedUntil);
+                bindKey(pstmt, 5, username);
+                return pstmt.executeUpdate() > 0;
+            }
+        });
+    }
+
+    /**
+     * Gasta un código: solo si el secreto sigue siendo el mismo y ese paso de tiempo (o uno
+     * posterior) no se usó ya, así que un código visto por otro no vale dos veces. Comprobación y
+     * escritura en la misma sentencia.
+     * @param trustedIp si no es null, IP en la que no se volverá a pedir el código hasta {@code trustedUntil}.
+     * @return false si el código ya se usó o el secreto cambió.
+     */
+    public CompletableFuture<Boolean> useTwoFactorCodeAsync(String username, String secret, long step, String trustedIp, Long trustedUntil) {
+        return submit(() -> {
+            String sql = "UPDATE users SET totpLastStep = ?, totpTrustedIp = COALESCE(?, totpTrustedIp), "
+                    + "totpTrustedUntil = CASE WHEN ? IS NULL THEN totpTrustedUntil ELSE ? END WHERE " + KEY_MATCH
+                    + " AND totpSecret = ? AND (totpLastStep IS NULL OR totpLastStep < ?)";
+            try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+                pstmt.setLong(1, step);
+                pstmt.setString(2, trustedIp);
+                pstmt.setString(3, trustedIp);
+                setNullableLong(pstmt, 4, trustedUntil);
+                int i = bindKey(pstmt, 5, username);
+                pstmt.setString(i, secret);
+                pstmt.setLong(i + 1, step);
+                return pstmt.executeUpdate() > 0;
+            }
+        });
+    }
+
+    /**
+     * Desactiva la verificación en dos pasos.
+     * @param secret si no es null, solo si sigue siendo ese secreto y el código del paso
+     *               {@code step} no se usó ya (lo pide el propio jugador); null = admin, sin condiciones.
+     * @return false si no la tenía (o el código ya se usó).
+     */
+    public CompletableFuture<Boolean> disableTwoFactorAsync(String username, String secret, long step) {
+        return submit(() -> {
+            String sql = "UPDATE users SET totpSecret = NULL, totpLastStep = NULL, totpTrustedIp = NULL, totpTrustedUntil = NULL, totpMissedAt = NULL WHERE "
+                    + KEY_MATCH + (secret != null ? " AND totpSecret = ? AND (totpLastStep IS NULL OR totpLastStep < ?)" : " AND totpSecret IS NOT NULL");
+            try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+                int i = bindKey(pstmt, 1, username);
+                if (secret != null) {
+                    pstmt.setString(i, secret);
+                    pstmt.setLong(i + 1, step);
+                }
+                return pstmt.executeUpdate() > 0;
+            }
+        });
+    }
+
+    /**
+     * Anota que alguien escribió bien la contraseña pero no pasó la verificación en dos pasos
+     * (se avisa al dueño en su próximo login), o lo olvida con {@code at} null tras avisarle.
+     */
+    public CompletableFuture<Boolean> setTwoFactorMissedAsync(String username, Long at) {
+        return submit(() -> {
+            String sql = "UPDATE users SET totpMissedAt = ? WHERE " + KEY_MATCH + " AND totpSecret IS NOT NULL";
+            try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+                setNullableLong(pstmt, 1, at);
+                bindKey(pstmt, 2, username);
+                return pstmt.executeUpdate() > 0;
+            }
+        });
+    }
+
+    private static void setNullableLong(PreparedStatement pstmt, int index, Long value) throws SQLException {
+        if (value == null) {
+            pstmt.setNull(index, Types.INTEGER);
+        } else {
+            pstmt.setLong(index, value);
+        }
+    }
+
     /** Comprobación previa (sin escribir) para no gastar un hash en registros que se van a rechazar. */
     public CompletableFuture<RegistrationResult> checkRegistrationAsync(String username, String ip, int maxAccountsPerIP) {
         return submit(() -> checkRegistration(username, ip, maxAccountsPerIP));
@@ -436,11 +546,20 @@ public class DatabaseManager {
                     data.setOnlineUUID(rs.getString("onlineUUID"));
                     data.setPlayerUUID(rs.getString("playerUUID"));
                     data.setPendingPlayerUUID(rs.getString("pendingPlayerUUID"));
+                    data.setTotpSecret(rs.getString("totpSecret"));
+                    data.setTotpTrustedIp(rs.getString("totpTrustedIp"));
+                    data.setTotpTrustedUntil(nullableLong(rs, "totpTrustedUntil"));
+                    data.setTotpMissedAt(nullableLong(rs, "totpMissedAt"));
                     return data;
                 }
             }
         }
         return null;
+    }
+
+    private static Long nullableLong(ResultSet rs, String column) throws SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
     }
 
     private boolean userExists(String username) throws SQLException {

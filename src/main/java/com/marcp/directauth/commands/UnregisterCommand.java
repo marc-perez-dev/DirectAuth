@@ -4,6 +4,7 @@ import com.marcp.directauth.DirectAuth;
 import com.marcp.directauth.auth.AuthTasks;
 import com.marcp.directauth.auth.ConfirmationManager;
 import com.marcp.directauth.auth.LoginManager.PasswordCheck;
+import com.marcp.directauth.data.UserData;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -14,6 +15,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 public class UnregisterCommand {
 
@@ -39,23 +41,23 @@ public class UnregisterCommand {
         if (!AuthTasks.begin(player)) return 0;
 
         // 1. Verificar contraseña (DB + PBKDF2 fuera del hilo del servidor). null = no hay cuenta
-        CompletableFuture<PasswordCheck> check = DirectAuth.getDatabase().getUserAsync(username).thenCompose(user ->
+        CompletableFuture<Checked> check = DirectAuth.getDatabase().getUserAsync(username).thenCompose(user ->
             user == null
-                ? CompletableFuture.completedFuture((PasswordCheck) null)
-                : DirectAuth.getLoginManager().verifyPasswordAsync(password, user.getPasswordHash()));
+                ? CompletableFuture.completedFuture((Checked) null)
+                : DirectAuth.getLoginManager().verifyPasswordAsync(password, user.getPasswordHash()).thenApply(result -> new Checked(user, result)));
 
         AuthTasks.finish(player, check, (p, result) -> {
             if (result == null) {
                 p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().errUserNotFound));
                 return;
             }
-            if (!result.matches()) {
+            if (!result.check().matches()) {
                 p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().errWrongPasswordSimple));
                 return;
             }
 
-            // 2. Solicitar Confirmación
-            ConfirmationManager.requestConfirmation(p, confirmer -> {
+            // 2. Solicitar Confirmación (con el código de la app si tiene verificación en dos pasos)
+            Consumer<ServerPlayer> delete = confirmer -> {
                 if (!AuthTasks.begin(confirmer)) return;
                 MinecraftServer server = confirmer.getServer();
                 CompletableFuture<Boolean> deleted = DirectAuth.getDatabase().deleteUserAsync(username);
@@ -73,9 +75,18 @@ public class UnregisterCommand {
                         c.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().errUserNotFound));
                     }
                 });
-            });
+            };
+            UserData user = result.user();
+            if (user.hasTwoFactor()) {
+                ConfirmationManager.requestCodeConfirmation(p, user.getUsername(), user.getTotpSecret(), delete);
+            } else {
+                ConfirmationManager.requestConfirmation(p, delete);
+            }
         });
 
         return 1;
     }
+
+    /** Cuenta leída de la DB y resultado de comprobar la contraseña contra ella. */
+    private record Checked(UserData user, PasswordCheck check) {}
 }

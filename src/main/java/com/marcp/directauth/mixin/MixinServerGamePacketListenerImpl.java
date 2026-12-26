@@ -1,12 +1,14 @@
 package com.marcp.directauth.mixin;
 
 import com.marcp.directauth.DirectAuth;
+import com.marcp.directauth.auth.LoginManager;
 import com.marcp.directauth.events.PlayerRestrictionHandler;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundPickItemPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCreativeModeSlotPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -49,6 +51,14 @@ public abstract class MixinServerGamePacketListenerImpl {
             ci.cancel();
             this.player.inventoryMenu.sendAllDataToRemote();
         }
+    }
+
+    @Inject(method = "handleSetCarriedItem", at = @At("TAIL"))
+    private void directAuth$endQrViewOnSlotChange(ServerboundSetCarriedItemPacket packet, CallbackInfo ci) {
+        // TAIL solo se alcanza en el hilo del servidor (en el de red, ensureRunningOnSameThread
+        // lo reprograma con una excepción). Cambiar de ranura aparta el QR de /2fa: vuelve el chat.
+        LoginManager loginManager = DirectAuth.getLoginManager();
+        if (loginManager != null) loginManager.onSelectedSlotChanged(this.player);
     }
 
     @Inject(method = "handlePickItem", at = @At(value = "INVOKE", target = ENSURE_MAIN_THREAD, shift = At.Shift.AFTER), cancellable = true)

@@ -5,6 +5,7 @@ import com.marcp.directauth.auth.AuthTasks;
 import com.marcp.directauth.auth.ConfirmationManager;
 import com.marcp.directauth.auth.LoginManager.PasswordCheck;
 import com.marcp.directauth.config.LangConfig;
+import com.marcp.directauth.data.UserData;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -16,6 +17,7 @@ import net.minecraft.server.level.ServerPlayer;
 
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 public class ChangePasswordCommand {
 
@@ -55,25 +57,25 @@ public class ChangePasswordCommand {
 
         // 2. Validar contraseña antigua (DB + PBKDF2 fuera del hilo del servidor).
         // null = la cuenta ya no existe
-        CompletableFuture<PasswordCheck> check = DirectAuth.getDatabase().getUserAsync(username).thenCompose(user ->
+        CompletableFuture<Checked> check = DirectAuth.getDatabase().getUserAsync(username).thenCompose(user ->
             user == null
-                ? CompletableFuture.completedFuture((PasswordCheck) null)
-                : DirectAuth.getLoginManager().verifyPasswordAsync(oldPass, user.getPasswordHash()));
+                ? CompletableFuture.completedFuture((Checked) null)
+                : DirectAuth.getLoginManager().verifyPasswordAsync(oldPass, user.getPasswordHash()).thenApply(result -> new Checked(user, result)));
 
         AuthTasks.finish(player, check, (p, result) -> {
             if (result == null) {
                 p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().errUserNotFound));
                 return;
             }
-            if (!result.matches()) {
+            if (!result.check().matches()) {
                 p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().errOldPasswordWrong));
                 return;
             }
 
-            // 3. Solicitar Confirmación
+            // 3. Solicitar Confirmación (con el código de la app si tiene verificación en dos pasos)
             // Solo cambia la contraseña: el Modo Online se conserva. Desactivarlo aquí dejaría
             // los datos del jugador bajo la UUID online sin migrarlos de vuelta.
-            ConfirmationManager.requestConfirmation(p, confirmer -> {
+            Consumer<ServerPlayer> change = confirmer -> {
                 if (!AuthTasks.begin(confirmer)) return;
                 MinecraftServer server = confirmer.getServer();
                 UUID confirmerId = confirmer.getUUID();
@@ -97,9 +99,18 @@ public class ChangePasswordCommand {
                     }
                     c.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgPasswordChanged));
                 });
-            });
+            };
+            UserData user = result.user();
+            if (user.hasTwoFactor()) {
+                ConfirmationManager.requestCodeConfirmation(p, user.getUsername(), user.getTotpSecret(), change);
+            } else {
+                ConfirmationManager.requestConfirmation(p, change);
+            }
         });
 
         return 1;
     }
+
+    /** Cuenta leída de la DB y resultado de comprobar la contraseña antigua contra ella. */
+    private record Checked(UserData user, PasswordCheck check) {}
 }

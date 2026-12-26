@@ -50,6 +50,9 @@ public final class PlayerRestrictionHandler {
     /** Levanta las restricciones de un jugador que acaba de autenticarse. */
     public static void release(ServerPlayer player) {
         removeAnchor(player);
+        // Si entró escondido en el spawn, el login ya lo ha devuelto a su posición real: sus
+        // guardados ya no tienen que escribirla por él
+        HiddenPositions.forget(player);
         // El vehículo en el que salió, apartado mientras estaba sin autenticar (con la posición ya
         // restaurada, como en PlayerList.placeNewPlayer)
         JailedVehicles.restore(player);
@@ -192,7 +195,14 @@ public final class PlayerRestrictionHandler {
     }
 
     private static void sendReminder(ServerPlayer player) {
-        player.displayClientMessage(Component.literal(DirectAuth.getConfig().getLang().msgAuthReminder), true);
+        // Con la contraseña ya acertada, solo le falta el código de la app
+        // ... o activar la verificación en dos pasos que exige twoFactor "everyone"
+        String reminder = DirectAuth.getLoginManager().isAwaitingCode(player)
+            ? DirectAuth.getConfig().getLang().msgTwoFactorReminder
+            : DirectAuth.getLoginManager().isSetupRequired(player)
+                ? DirectAuth.getConfig().getLang().msgTwoFactorSetupReminder
+                : DirectAuth.getConfig().getLang().msgAuthReminder;
+        player.displayClientMessage(Component.literal(reminder), true);
     }
 
     /**
@@ -215,7 +225,8 @@ public final class PlayerRestrictionHandler {
                 String cmd = parts.length > 0 ? parts[0] : "";
                 
                 if (!cmd.equalsIgnoreCase("register") && 
-                    !cmd.equalsIgnoreCase("login") && 
+                    !cmd.equalsIgnoreCase("login") &&
+                    !cmd.equalsIgnoreCase("2fa") &&
                     !cmd.equalsIgnoreCase("online")) {
                     player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgUseCommands));
                     return true;

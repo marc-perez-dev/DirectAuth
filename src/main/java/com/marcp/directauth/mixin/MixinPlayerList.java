@@ -1,6 +1,11 @@
 package com.marcp.directauth.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
 import com.marcp.directauth.events.ConnectionHandler;
+import com.marcp.directauth.events.HiddenPositions;
 import com.marcp.directauth.events.JailedVehicles;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.Connection;
@@ -20,7 +25,9 @@ import java.util.Optional;
  * PlayerLoggedOutEvent de NeoForge: al final de placeNewPlayer (el jugador ya está en el mundo y
  * en la lista de jugadores) y al principio de remove. ServerPlayConnectionEvents.JOIN de Fabric
  * API se dispara antes, a mitad de placeNewPlayer.
- * Además aparta el vehículo del jugador mientras está sin autenticar (ver JailedVehicles).
+ * Además, lo que un jugador sin autenticar no debe recibir al entrar: el vehículo en el que salió
+ * (JailedVehicles) y su posición real (HiddenPositions). MixinExtras (WrapOperation, WrapMethod)
+ * viene con Fabric Loader.
  */
 @Mixin(PlayerList.class)
 public abstract class MixinPlayerList {
@@ -29,6 +36,27 @@ public abstract class MixinPlayerList {
     @Inject(method = "load", at = @At("RETURN"))
     private void directAuth$stashVehicle(ServerPlayer player, CallbackInfoReturnable<Optional<CompoundTag>> cir) {
         cir.getReturnValue().ifPresent(tag -> JailedVehicles.take(player, tag));
+    }
+
+    /**
+     * Recién cargado, antes de que placeNewPlayer lea la dimensión del fichero y le envíe el paquete
+     * de login, su posición y las entidades de alrededor. Aquí se conoce su conexión (Mojang, IP,
+     * dueño local), que el jugador aún no tiene.
+     */
+    @WrapOperation(method = "placeNewPlayer", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/server/players/PlayerList;load(Lnet/minecraft/server/level/ServerPlayer;)Ljava/util/Optional;"))
+    private Optional<CompoundTag> directAuth$hidePosition(PlayerList playerList, ServerPlayer player,
+                                                          Operation<Optional<CompoundTag>> original,
+                                                          @Local(argsOnly = true) Connection connection) {
+        Optional<CompoundTag> tag = original.call(playerList, player);
+        tag.ifPresent(playerTag -> HiddenPositions.onLoad(player, connection, playerTag));
+        return tag;
+    }
+
+    /** Solo los guardados en disco llevan la posición real de un jugador escondido. */
+    @WrapMethod(method = "save")
+    private void directAuth$saveToDisk(ServerPlayer player, Operation<Void> original) {
+        HiddenPositions.savingToDisk(() -> original.call(player));
     }
 
     @Inject(method = "placeNewPlayer", at = @At("TAIL"))
@@ -41,9 +69,10 @@ public abstract class MixinPlayerList {
         ConnectionHandler.onPlayerLogout(player);
     }
 
-    /** remove ya lo ha guardado, con el vehículo apartado. */
+    /** remove ya lo ha guardado, con el vehículo apartado y la posición real. */
     @Inject(method = "remove", at = @At("TAIL"))
-    private void directAuth$forgetVehicle(ServerPlayer player, CallbackInfo ci) {
+    private void directAuth$forgetJailedState(ServerPlayer player, CallbackInfo ci) {
         JailedVehicles.forget(player);
+        HiddenPositions.forget(player);
     }
 }
