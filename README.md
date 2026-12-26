@@ -20,7 +20,7 @@ All database operations and password hashing run asynchronously, so the main ser
 * **Two-Step Verification (optional)**: Players can protect their account with a code from an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, Authy...). The QR code to scan appears on a map in their hand, only on their screen. If someone types the right password but not the code, the owner is warned at their next login. Admins can require it for operators or for everyone, or turn it off.
 * **Session Grace Period**: If a player disconnects and reconnects within the configured grace period, they stay authenticated without logging in again.
 * **Anti-Bot Protection**: Configurable registration delay and a maximum number of accounts per IP address.
-* **Strict Restrictions**: Unauthenticated players cannot move, chat or read other players' chat, interact with blocks/entities, drop, move or pick up items (inventory and container clicks are blocked), attack, gain XP, or regenerate health. If they respawn, they appear at world spawn instead of the account's bed or respawn anchor. Other mods' automation (`FakePlayer`s such as deployers or miners) is never restricted.
+* **Strict Restrictions**: Unauthenticated players cannot move, chat or read other players' chat, interact with blocks/entities, drop, move or pick up items (inventory and container clicks are blocked), attack, gain XP, or regenerate health. If they respawn, they appear at world spawn instead of the account's bed or respawn anchor. A returning player who has to log in joins at world spawn: the server sends neither the account's position and dimension nor what is around it until they log in (a session within the grace period or an Online Mode login joins straight where the player left). Other mods' automation (`FakePlayer`s such as deployers or miners) is never restricted.
 * **Safe with Other Mods**: Until a player logs in, whatever their client sends to other mods waits and only runs once they authenticate (so someone using another player's name cannot release their Pokémon or pick their origin), op-only packets such as command block edits are ignored, and screens other mods open at first join (origin, Destiny, starter, race selection...) show up after `/register` or `/login` instead of covering the chat.
 * **Localization**: Ships with English (`en`) and Spanish (`es`); fully customizable message strings.
 
@@ -164,7 +164,7 @@ These mods are tested with a real client before each release: Neo Origins, MCA R
 
 * **Loader**: NeoForge 1.21.1
 * **Side**: Server-side only — works with any vanilla client and can be included in any modpack.
-* **Supported**: Dedicated servers and local LAN worlds.
+* **Supported**: Dedicated servers and local LAN worlds. The host of a singleplayer or LAN world is always logged in; LAN guests register and log in as on a server.
 * **Not supported**: BungeeCord/Velocity networks that need player data synchronized across multiple server instances (e.g. Lobby → Survival transfers), since data is stored in the local world directory.
 
 ## 💖 Support the Project
