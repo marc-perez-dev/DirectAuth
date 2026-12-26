@@ -57,7 +57,7 @@ Any player can add a second step to their login: a 6-digit code from an authenti
 
 1. Log in and type `/2fa`. A map with a QR code appears in your hand. It only exists on your screen: nothing is added to your inventory. While it is in your hand, other players' chat is held back so it does not cover the code; switching to another hotbar slot brings the chat back.
 2. Scan it with your authenticator app, or click the key shown in the chat to copy it and add it to the app by hand.
-3. Type `/2fa <code>` with the code the app shows. Until you do, nothing changes.
+3. Type the code the app shows in the chat (or `/2fa <code>`). Other players don't see it. Until you do, nothing changes.
 
 From then on, after `/login <password>` you type the code in the chat (or `/2fa <code>`). Reconnecting within the session grace period does not ask for it again. `/changepassword` and `/unregister` are confirmed with a code too, and `/2fa off <code>` turns it off.
 
@@ -73,6 +73,7 @@ For admins:
   * `ops`: an operator without it stays where they are with the QR code after logging in, until they set it up; this includes operators who log in with Online Mode. Other players are not affected. Someone you make an operator while they are playing keeps playing; it is asked from their next login.
   * `everyone`: nobody can play without it. After `/register` or `/login`, a player without it stays where they are with the QR code until they enter a code; it can't be turned off.
   * `disabled`: nobody can set it up. Accounts that already have it keep it (the code is still asked) and can turn it off with `/2fa off <code>`.
+* `ops` and `everyone` also apply on servers with `online-mode=true` and to guests of a LAN world (a Mojang login is not a second step). The host of a singleplayer or LAN world is never asked.
 * `ops` and `everyone` protect an account once it has two-step verification. Until then, whoever has its password could set it up with their own phone first, as with any two-step verification, so turn them on before you need them, not after an incident.
 * `twoFactorTrustIpDays` stops asking for the code from the IP where it was last entered, for that many days. It is off by default because whoever shares a player's connection (a sibling, a friend at home) is often who knows their password.
 * Going back to a version without two-step verification lets those accounts log in with their password only; their setup is kept and applies again after upgrading.
