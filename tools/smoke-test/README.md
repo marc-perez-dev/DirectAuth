@@ -83,8 +83,8 @@ rewrite them. `server.sh` points the server's session host to a fake session ser
 
 | File | What it does |
 |---|---|
-| `tests.js` | Tests against a running server (registration, login, lockout, jail, respawn, sessions, admin commands, Online Mode, legacy hashes, config, RCON, races, other mods' packets and menus, vanilla op packets). |
-| `restart.js` | Phases that need restarts: shutdown with a `/login` in flight, positions surviving a restart, automatic database backup when upgrading an older schema, corrupt `positions.json`, legacy `DirectAuth_users.json` import, malformed config at startup, downgrade and re-upgrade, Turkish locale. |
+| `tests.js` | Tests against a running server (registration, login, lockout, jail, position hidden at join, respawn, sessions, admin commands, two-step verification, Online Mode, legacy hashes, config, RCON, races, other mods' packets and menus, vanilla op packets). |
+| `restart.js` | Phases that need restarts: shutdown with a `/login` in flight, positions surviving a restart, automatic database backup when upgrading an older schema, corrupt `positions.json`, legacy `DirectAuth_users.json` import, malformed config at startup, downgrade and re-upgrade, an `online-mode=true` server (`ONLINE_MODE=true` in `server.sh`), Turkish locale. |
 | `lib.js` | Helpers: bots, message expectations, RCON, SQLite, player state, test-mod payloads. |
 | `server.sh` | Installs Forge the first time (`./server.sh install`), copies the mod jar from `build/libs` (and the test mod from `build/testmod`) into `runs/smoke-test/mods` and starts the production server without GUI, with the console read from the `console` FIFO. It tests the reobfuscated jar, not the dev environment: only there are the mixin refmap, the `MixinConfigs` manifest and the jar-in-jar SQLite driver exercised. |
 | `common.sh`, `run-all.sh`, `restart-run.sh`, `up.sh`, `down.sh` | Orchestration. |
@@ -98,14 +98,25 @@ Some tests provoke errors on purpose; `run-all.sh` prints them at the end:
 
 - `Could not read ... DirectAuth-config.json`, `Could not read saved
   positions`, `Skipping malformed legacy user entry`: the corrupt-file tests.
+- A warning that an account's password was used (or that it joined through Mojang) without
+  passing two-step verification: the 2FA tests leave before the code on purpose.
 - With `DOWNGRADE_REF`, whatever the previous version logs about the newer database (it is
   started on purpose against data written by this version).
+
+## Two-step verification
+
+The bots act as the authenticator app: `lib.js` computes the codes (RFC 6238: HMAC-SHA1, 30 s
+steps, 6 digits) from the key `/2fa` shows in the chat. The server accepts each step only once,
+so `nextCode()` uses the current step or the next one and waits only when both are used; a few
+2FA tests can take up to 30 s longer for that reason.
 
 ## Not covered
 
 - Premium auto-login against Mojang's real session server (the fake one answers like it).
 - Singleplayer / integrated server.
 - Mojang API unreachable (`errMojangUnavailable`).
+- That the QR map actually scans (the tests only check the map reaches the client and not the
+  server inventory).
 - Real third-party mods (`FakePlayer` machines, real FTB Quests data; FTB files are simulated). The
   test mod above simulates how other mods talk to the server.
 

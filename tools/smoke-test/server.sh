@@ -43,6 +43,11 @@ fi
 [ "$1" = install ] && exit 0
 
 cp "$HERE/server.properties" "$GAME/server.properties"
+# ONLINE_MODE=true: servidor online-mode (los bots entran confirmados por el servidor de sesión
+# falso de lib.js, premium())
+if [ "$ONLINE_MODE" = true ]; then
+  sed -i 's/^online-mode=false$/online-mode=true/' "$GAME/server.properties"
+fi
 mkdir -p "$GAME/mods"
 rm -f "$GAME"/mods/directauth*.jar
 cp "${JARS[0]}" "$GAME/mods/"
