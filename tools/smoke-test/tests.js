@@ -49,6 +49,35 @@ async function adminCmd (cmd, pattern, timeout) {
   return T.expect(a, pattern, timeout)
 }
 const exists = (rel) => fs.existsSync(path.join(T.WORLD, rel))
+
+// --- Verificación en dos pasos (los códigos los calcula lib.js, como una app de autenticación) ---
+const { nextCode, wrongCode } = T
+// La clave que /2fa enseña para añadirla a mano: 32 letras Base32 en grupos de 4
+const SECRET_RX = /([A-Z2-7]{4}(?: [A-Z2-7]{4}){7})/
+/** Líneas de chat recibidas desde la última marca (sin los recordatorios de la jaula, que van a la barra de acción). */
+const chatLines = (b) => b.msgs.slice(b.mark).filter((m) =>
+  ![L.msgAuthReminder, L.msgTwoFactorReminder, L.msgTwoFactorSetupReminder].some((r) => T.re(r).test(m)))
+/** Activa la verificación en dos pasos de un jugador autenticado. Devuelve el secreto. */
+async function enable2fa (b) {
+  T.send(b, '/2fa')
+  await T.expect(b, L.msgTwoFactorScanTypeCode)
+  const line = await T.expect(b, SECRET_RX)
+  const secret = line.match(SECRET_RX)[1].replace(/ /g, '')
+  T.send(b, `/2fa ${await nextCode(secret)}`)
+  await T.expect(b, L.msgTwoFactorEnabled)
+  return secret
+}
+/** /login con la contraseña y después el código (con el cooldown de loginCooldownMs entre ambos). */
+async function login2fa (name, ip, secret, pw = PW) {
+  const b = await joinOk(name, ip)
+  await T.expect(b, L.msgLoginRequest)
+  T.send(b, `/login ${pw}`)
+  await T.expect(b, L.msgTwoFactorCodeRequest)
+  await T.sleep(1100)
+  T.send(b, `/2fa ${await nextCode(secret)}`)
+  await T.expect(b, L.msgAuthenticated)
+  return b
+}
 const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
 
 ;(async () => {
@@ -478,6 +507,29 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     T.assert(T.near(await T.posOf('Grace'), [25.5, -60, 25.5]), `owner position not restored after impostor: ${await T.posOf('Grace')}`)
   })
 
+  await test('grace session: another account given the same UUID does not inherit it, and the owner keeps it', async () => {
+    const A = process.env.GRACE_A || 'GraceA'
+    const B = process.env.GRACE_B || 'GraceB'
+    const IP = '127.0.0.190'
+    let b = await register(B, '127.0.0.191')
+    await logout(b)
+    const a = await register(A, IP)
+    await T.quit(a) // deja sesión de gracia
+    await T.waitGone(A)
+    // B pasa a jugar con la UUID de A (la de su nombre: la cuenta de A no la tiene guardada)
+    const out = await T.rcon(`directauth uuid ${B} ${T.offlineUUID(A)}`)
+    T.assert(T.re(L.msgAdminUuidSet).test(out), `uuid not set: ${out}`)
+    b = await joinOk(B, IP)
+    T.assert(b._client.uuid === T.offlineUUID(A), `joined as ${b._client.uuid}`)
+    await T.expect(b, L.msgLoginRequest)
+    await T.expectNo(b, L.msgSessionRestored, 500)
+    await T.quit(b)
+    await T.waitGone(B)
+    // La sesión no se borró: sigue siendo de A
+    const a2 = await joinOk(A, IP)
+    await T.expect(a2, L.msgSessionRestored)
+  })
+
   await test('changepassword: confirm flow, kicks other case variants, keeps online mode columns', async () => {
     const v = await register('Vic', '127.0.0.32')
     const v2 = await joinOk('VIC', '127.0.0.33')
@@ -537,6 +589,587 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     T.assert(!T.user('Unreg'), 'row still present')
   })
 
+  // ========== Verificación en dos pasos ==========
+  await test('2fa: setup shows a client-only QR map and the key; a wrong code changes nothing, the right one enables it', async () => {
+    const b = await register('TfaSet', '127.0.0.150')
+    const maps = []; const slots = []
+    b._client.on('map', (p) => maps.push(p))
+    b._client.on('set_slot', (p) => slots.push(p))
+    T.send(b, '/2fa')
+    await T.expect(b, L.msgTwoFactorScanTypeCode)
+    const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+    await T.sleep(300)
+    // Dos líneas cortas: más tapan la parte de abajo del mapa
+    T.assert(chatLines(b).length === 2, `setup sent ${chatLines(b).length} chat lines: ${JSON.stringify(chatLines(b))}`)
+    // El mapa solo existe en el cliente: el servidor no tiene ningún mapa en su inventario
+    const mapId = b.registry.itemsByName.filled_map.id
+    T.assert(maps.some((p) => p.itemDamage < 0), `no client-only map data received: ${JSON.stringify(maps.map((p) => p.itemDamage))}`)
+    // Contenedor -2 (el inventario del jugador): minecraft-data lo decodifica como u8, es decir 254
+    T.assert(slots.some((p) => (p.windowId === -2 || p.windowId === 254) && p.item && p.item.itemId === mapId), 'map not put in the hand of the client')
+    T.assert(await T.countItem('TfaSet', 'minecraft:filled_map') === 0, 'a real map was given to the player')
+    // /2fa otra vez enseña el mismo secreto (el QR ya escaneado sigue valiendo)
+    T.send(b, '/2fa')
+    const again = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+    T.assert(again === secret, 'a second /2fa changed the secret')
+    T.send(b, `/2fa ${wrongCode(secret)}`)
+    await T.expect(b, L.errTwoFactorWrongCodeSimple)
+    T.assert(T.user('TfaSet').totpSecret == null, 'enabled with a wrong code')
+    T.send(b, '/2fa 12ab')
+    await T.expect(b, L.errTwoFactorCodeFormat)
+    T.send(b, `/2fa ${await nextCode(secret)}`)
+    await T.expect(b, L.msgTwoFactorEnabled)
+    T.assert(T.user('TfaSet').totpSecret === secret, 'secret not stored')
+    T.send(b, '/2fa')
+    await T.expect(b, L.msgTwoFactorStatusOn)
+  })
+
+  await test('2fa: no player chat while the QR is on screen; it comes back after switching hotbar slot or confirming', async () => {
+    const b = await register('TfaQrChat', '127.0.0.178')
+    const other = await register('TfaQrTalk', '127.0.0.179')
+    const say = async (text) => { b.mark = b.msgs.length; T.send(other, text); await T.expect(other, new RegExp(text)) }
+    b.setQuickBarSlot(0)
+    await T.sleep(200)
+    // Control: sin QR le llega
+    await say('qr_before')
+    await T.expect(b, /qr_before/)
+    T.send(b, '/2fa')
+    const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+    await say('qr_hidden_chat')
+    T.send(other, '/msg TfaQrChat qr_hidden_msg')
+    await T.expectNo(b, /qr_hidden_/, 800)
+    // Cambiar de ranura aparta el mapa: vuelve el chat
+    b.setQuickBarSlot(1)
+    await T.sleep(300)
+    await say('qr_after_slot')
+    await T.expect(b, /qr_after_slot/)
+    // /2fa otra vez lo vuelve a enseñar (en la ranura de ahora) y a silenciar; confirmar lo termina
+    T.send(b, '/2fa')
+    await T.expect(b, SECRET_RX)
+    await say('qr_hidden_again')
+    await T.expectNo(b, /qr_hidden_again/, 800)
+    T.send(b, `/2fa ${await nextCode(secret)}`)
+    await T.expect(b, L.msgTwoFactorEnabled)
+    await say('qr_after_confirm')
+    await T.expect(b, /qr_after_confirm/)
+    await T.quit(other)
+  })
+
+  await test('2fa: during setup a code typed in the chat counts as /2fa <code> and reaches nobody; other chat still goes out', async () => {
+    const b = await register('TfaChatCode', '127.0.0.182')
+    const other = await register('TfaChatSeen', '127.0.0.183')
+    const CODE_RX = /\d{3} ?\d{3}/
+    const say = async (text) => { other.mark = other.msgs.length; T.send(b, text); await T.expect(other, new RegExp(text)) }
+    // Control: sin configuración pendiente, el chat le llega al otro
+    await say('chat_before_setup')
+    T.send(b, '/2fa')
+    const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+    await T.rcon('datest clear')
+    other.mark = other.msgs.length
+    // Lo que no es un código sale como siempre, aunque esté configurándola
+    await say('not_a_code_during_setup')
+    // Código incorrecto: lo mismo que /2fa <código> (no se activa) y no le llega a nadie
+    const from = b.msgs.length
+    T.send(b, wrongCode(secret))
+    await T.expect(b, L.errTwoFactorWrongCodeSimple)
+    T.assert(T.user('TfaChatCode').totpSecret == null, 'enabled with a wrong code typed in the chat')
+    // El correcto, con un espacio en medio como lo enseñan algunas apps
+    const code = await nextCode(secret)
+    T.send(b, `${code.slice(0, 3)} ${code.slice(3)}`)
+    await T.expect(b, L.msgTwoFactorEnabled)
+    T.assert(T.user('TfaChatCode').totpSecret === secret, 'secret not stored')
+    await T.expectNo(other, CODE_RX, 800)
+    // Ni respuestas de la jaula ni su propio mensaje de vuelta
+    T.assert(!b.msgs.slice(from).some((m) => T.re(L.msgUseCommands).test(m) || CODE_RX.test(m)), `unexpected reply: ${JSON.stringify(b.msgs.slice(from))}`)
+    T.assert(!(await T.datestLog('TfaChatCode')).some((e) => e.startsWith('chat:') && CODE_RX.test(e)), 'a mod saw a code typed in the chat')
+    // Ya configurada: 6 cifras en el chat vuelven a ser chat normal
+    await say('654 321')
+    await T.quit(other)
+  })
+
+  await test('jail: a jailed player receives neither player chat nor /msg; after /login both arrive', async () => {
+    let b = await register('ChatJailed', '127.0.0.180')
+    await logout(b)
+    const other = await register('ChatTalker', '127.0.0.181')
+    b = await joinOk('ChatJailed', '127.0.0.180')
+    await T.expect(b, L.msgLoginRequest)
+    b.mark = b.msgs.length
+    T.send(other, 'jail_public_1')
+    await T.expect(other, /jail_public_1/)
+    T.send(other, '/msg ChatJailed jail_private_1')
+    // Lo que ve quien lo envía (vanilla no le dice que no se entregó)
+    console.log(`    /msg sender saw: ${JSON.stringify(await T.expect(other, /jail_private_1/))}`)
+    await T.expectNo(b, /jail_p/, 800)
+    // Control: ya autenticado, le llega todo
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgAuthenticated)
+    b.mark = b.msgs.length
+    T.send(other, 'jail_public_2')
+    T.send(other, '/msg ChatJailed jail_private_2')
+    await T.expect(b, /jail_public_2/)
+    await T.expect(b, /jail_private_2/)
+  })
+
+  await test('2fa: after the password the player stays jailed until the code; wrong codes count, a used code is rejected, a code in the chat logs in', async () => {
+    let b = await register('TfaLog', '127.0.0.151')
+    const secret = await enable2fa(b)
+    await logout(b)
+    b = await joinOk('TfaLog', '127.0.0.151')
+    await T.expect(b, L.msgLoginRequest)
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgTwoFactorCodeRequest)
+    // Sigue en la jaula: comandos fuera de la lista blanca y chat bloqueados
+    T.send(b, '/me jailed_still')
+    await T.expect(b, L.msgUseCommands)
+    T.send(b, 'not a code')
+    await T.expect(b, L.msgUseCommands)
+    await T.sleep(1100)
+    T.send(b, `/2fa ${wrongCode(secret)}`)
+    T.assert(/\(1\/5/.test(await T.expect(b, L.errTwoFactorWrongCode)), 'code failures not counted')
+    await T.sleep(1100)
+    T.send(b, '/2fa 12ab')
+    await T.expect(b, L.errTwoFactorCodeFormat)
+    await T.sleep(1100)
+    // El código escrito tal cual en el chat (con un espacio en medio, como lo enseñan algunas apps)
+    const code = await nextCode(secret)
+    T.send(b, `${code.slice(0, 3)} ${code.slice(3)}`)
+    await T.expect(b, L.msgAuthenticated)
+    // Control positivo: ya fuera de la jaula
+    T.send(b, '/me free_now')
+    await T.expect(b, /free_now/)
+    await logout(b)
+    // El mismo código no vale dos veces (el código de antes inició el cooldown de loginCooldownMs)
+    await T.sleep(1100)
+    b = await joinOk('TfaLog', '127.0.0.151')
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgTwoFactorCodeRequest)
+    await T.sleep(1100)
+    T.send(b, `/2fa ${code}`)
+    await T.expect(b, L.errTwoFactorCodeUsed)
+    await T.sleep(1100)
+    T.send(b, `/2fa ${await nextCode(secret)}`)
+    await T.expect(b, L.msgAuthenticated)
+  })
+
+  await test('2fa: the right password does not reset code failures; five wrong codes lock the account out', async () => {
+    await T.setConfig({ loginCooldownMs: 200 })
+    try {
+      let b = await register('TfaLock', '127.0.0.152')
+      const secret = await enable2fa(b)
+      await logout(b)
+      b = await joinOk('TfaLock', '127.0.0.152')
+      T.send(b, `/login ${PW}`); await T.expect(b, L.msgTwoFactorCodeRequest); await T.sleep(250)
+      T.send(b, `/2fa ${wrongCode(secret)}`); await T.expect(b, /\(1\/5/); await T.sleep(250)
+      T.send(b, `/2fa ${wrongCode(secret)}`); await T.expect(b, /\(2\/5/)
+      await T.quit(b)
+      // Cooldown de loginCooldownMs desde el código anterior: en Fabric salir y volver a entrar
+      // puede tardar menos
+      await T.sleep(250)
+      b = await joinOk('TfaLock', '127.0.0.152')
+      T.send(b, `/login ${PW}`); await T.expect(b, L.msgTwoFactorCodeRequest); await T.sleep(250)
+      T.send(b, `/2fa ${wrongCode(secret)}`); await T.expect(b, /\(3\/5/); await T.sleep(250)
+      T.send(b, `/2fa ${wrongCode(secret)}`); await T.expect(b, /\(4\/5/); await T.sleep(250)
+      T.send(b, `/2fa ${wrongCode(secret)}`); await T.expectKick(b, L.errMaxAttempts)
+      b = await joinOk('TfaLock', '127.0.0.152')
+      T.send(b, `/login ${PW}`); await T.expectKick(b, L.errMaxAttempts)
+    } finally {
+      await T.setConfig({ loginCooldownMs: 1000 })
+    }
+  })
+
+  await test('2fa: right password without the code warns the owner once at the next login', async () => {
+    let b = await register('TfaMiss', '127.0.0.153')
+    const secret = await enable2fa(b)
+    await logout(b)
+    // Alguien con la contraseña, desde otra IP, que no tiene el código
+    b = await joinOk('TfaMiss', '127.0.0.154')
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgTwoFactorCodeRequest)
+    await T.quit(b)
+    await T.waitGone('TfaMiss')
+    await T.sleep(300)
+    T.assert(T.user('TfaMiss').totpMissedAt != null, 'missed code not recorded')
+    b = await login2fa('TfaMiss', '127.0.0.153', secret)
+    await T.expect(b, L.msgTwoFactorMissed)
+    await T.sleep(300)
+    T.assert(T.user('TfaMiss').totpMissedAt == null, 'missed code not cleared after the warning')
+    await logout(b)
+    await T.sleep(1100) // cooldown de loginCooldownMs desde el código anterior
+    b = await login2fa('TfaMiss', '127.0.0.153', secret)
+    await T.expectNo(b, L.msgTwoFactorMissed, 800)
+  })
+
+  await test('2fa: a grace session restored after a missed code warns the owner once', async () => {
+    let b = await register('TfaMissGr', '127.0.0.163')
+    await enable2fa(b)
+    // Sale sin /logout: le queda la sesión de gracia en esta IP
+    await T.quit(b)
+    await T.waitGone('TfaMissGr')
+    // Alguien con la contraseña, desde otra IP, que no tiene el código
+    b = await joinOk('TfaMissGr', '127.0.0.164')
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgTwoFactorCodeRequest)
+    await T.quit(b)
+    await T.waitGone('TfaMissGr')
+    await T.sleep(300)
+    T.assert(T.user('TfaMissGr').totpMissedAt != null, 'missed code not recorded')
+    // El dueño vuelve desde su IP: recupera la sesión sin contraseña ni código, pero se le avisa
+    b = await joinOk('TfaMissGr', '127.0.0.163')
+    await T.expect(b, L.msgSessionRestored)
+    await T.expect(b, L.msgTwoFactorMissed)
+    await T.sleep(300)
+    T.assert(T.user('TfaMissGr').totpMissedAt == null, 'missed code not cleared after the warning')
+    await T.quit(b)
+    await T.waitGone('TfaMissGr')
+    b = await joinOk('TfaMissGr', '127.0.0.163')
+    await T.expect(b, L.msgSessionRestored)
+    await T.expectNo(b, L.msgTwoFactorMissed, 800)
+  })
+
+  await test('2fa: a grace session skips the code; another IP is asked for it', async () => {
+    let b = await register('TfaGrace', '127.0.0.155')
+    const secret = await enable2fa(b)
+    await T.quit(b)
+    b = await joinOk('TfaGrace', '127.0.0.155')
+    await T.expect(b, L.msgSessionRestored)
+    await T.quit(b)
+    b = await joinOk('TfaGrace', '127.0.0.156')
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgTwoFactorCodeRequest)
+    await T.sleep(1100)
+    T.send(b, `/2fa ${await nextCode(secret)}`)
+    await T.expect(b, L.msgAuthenticated)
+  })
+
+  await test('2fa: twoFactorTrustIpDays skips the code only from the IP where it was entered', async () => {
+    await T.setConfig({ twoFactorTrustIpDays: 1 })
+    try {
+      let b = await register('TfaTrust', '127.0.0.157')
+      // Activarla ya demuestra que tiene la app desde esta IP: no se le pide aquí
+      const secret = await enable2fa(b)
+      await logout(b)
+      b = await joinOk('TfaTrust', '127.0.0.157')
+      T.send(b, `/login ${PW}`)
+      await T.expect(b, L.msgAuthenticated)
+      await logout(b)
+      // Desde otra IP sí; al introducirlo, la confiable pasa a ser esa (solo se guarda la última)
+      b = await joinOk('TfaTrust', '127.0.0.158')
+      T.send(b, `/login ${PW}`)
+      await T.expect(b, L.msgTwoFactorCodeRequest)
+      await T.sleep(1100)
+      T.send(b, `/2fa ${await nextCode(secret)}`)
+      await T.expect(b, L.msgAuthenticated)
+      await logout(b)
+      await T.sleep(1100)
+      b = await joinOk('TfaTrust', '127.0.0.158')
+      T.send(b, `/login ${PW}`)
+      await T.expect(b, L.msgAuthenticated)
+      await logout(b)
+      // Desactivado por el admin: vuelve a pedirse también desde la IP confiable
+      await T.setConfig({ twoFactorTrustIpDays: 0 })
+      await T.sleep(1100)
+      b = await joinOk('TfaTrust', '127.0.0.158')
+      T.send(b, `/login ${PW}`)
+      await T.expect(b, L.msgTwoFactorCodeRequest)
+      await T.sleep(1100)
+      T.send(b, `/2fa ${await nextCode(secret)}`)
+      await T.expect(b, L.msgAuthenticated)
+    } finally {
+      await T.setConfig({ twoFactorTrustIpDays: 0 })
+    }
+  })
+
+  await test('2fa: /changepassword and /unregister need a code in /directauth confirm; /2fa off needs one too', async () => {
+    const b = await register('TfaStep', '127.0.0.159')
+    const secret = await enable2fa(b)
+    T.send(b, `/changepassword ${PW} newpass9`)
+    await T.expect(b, L.msgConfirmCodeRequest)
+    const before = T.user('TfaStep').passwordHash
+    T.send(b, `/directauth confirm ${wrongCode(secret)}`)
+    await T.expect(b, L.errTwoFactorWrongCodeSimple)
+    // Un código incorrecto anula la confirmación: hay que volver a empezar
+    T.send(b, `/directauth confirm ${wrongCode(secret)}`)
+    await T.expect(b, L.errNoPendingAction)
+    T.assert(T.user('TfaStep').passwordHash === before, 'password changed with a wrong code')
+    // Los códigos de confirmación comparten cooldown y bloqueo con el login (por cuenta e IP)
+    T.send(b, `/changepassword ${PW} newpass9`)
+    await T.expect(b, L.msgConfirmCodeRequest)
+    await T.sleep(1100)
+    T.send(b, `/directauth confirm ${await nextCode(secret)}`)
+    await T.expect(b, L.msgPasswordChanged)
+    T.assert(T.user('TfaStep').passwordHash !== before, 'password not changed')
+    T.send(b, '/unregister newpass9')
+    await T.expect(b, L.msgConfirmCodeRequest)
+    await T.sleep(1100)
+    T.send(b, `/directauth confirm ${wrongCode(secret)}`)
+    await T.expect(b, L.errTwoFactorWrongCodeSimple)
+    T.assert(T.user('TfaStep'), 'account deleted with a wrong code')
+    // /2fa off: los fallos cuentan (quien entró sin código no puede probar códigos sin límite)
+    await T.sleep(1100)
+    T.send(b, `/2fa off ${wrongCode(secret)}`)
+    // 2: el /unregister fallido y este (el cambio de contraseña confirmado puso el contador a 0)
+    T.assert(/\(2\/5/.test(await T.expect(b, L.errTwoFactorWrongCode)), '/2fa off failures not counted')
+    T.send(b, `/2fa off ${wrongCode(secret)}`)
+    await T.expect(b, L.errCooldown)
+    await T.sleep(1100)
+    T.send(b, `/2fa off ${await nextCode(secret)}`)
+    await T.expect(b, L.msgTwoFactorDisabled)
+    T.assert(T.user('TfaStep').totpSecret == null, 'secret still stored')
+    T.send(b, '/2fa off 123456')
+    await T.expect(b, L.errTwoFactorNotEnabled)
+    // Sin 2FA, la confirmación vuelve a ser la de siempre
+    T.send(b, '/unregister newpass9')
+    await T.expect(b, L.msgConfirmRequest)
+  })
+
+  await test('2fa: admin shows and turns off two-step verification over RCON', async () => {
+    const b = await register('TfaAdm', '127.0.0.160')
+    await enable2fa(b)
+    T.assert(T.re(L.errAdminUsage2fa).test(await T.rcon('directauth 2fa')), 'no usage hint')
+    T.assert(T.re(L.msgAdmin2faOn).test(await T.rcon('directauth 2fa TfaAdm')), 'status not shown as on')
+    b.mark = b.msgs.length
+    T.assert(T.re(L.msgAdmin2faDisabled).test(await T.rcon('directauth 2fa TfaAdm off')), 'not disabled')
+    await T.expect(b, L.msgTwoFactorDisabledByAdmin)
+    T.assert(T.user('TfaAdm').totpSecret == null, 'secret still stored')
+    T.assert(T.re(L.msgAdmin2faOff).test(await T.rcon('directauth 2fa TfaAdm')), 'status not shown as off')
+    T.assert(T.re(L.errAdminUserNotFound).test(await T.rcon('directauth 2fa NoSuchUser')), 'unknown user not reported')
+    await logout(b)
+    const again = await login('TfaAdm', '127.0.0.160')
+    await T.quit(again)
+  })
+
+  await test('2fa: operators get a reminder; with twoFactor "ops" an operator without it stays in the jail until /2fa', async () => {
+    let b = await register('TfaOp', '127.0.0.161')
+    await T.rcon('op TfaOp')
+    let other = await register('TfaNoOp', '127.0.0.162')
+    await logout(other)
+    try {
+      await logout(b)
+      b = await login('TfaOp', '127.0.0.161')
+      await T.expect(b, L.msgOpNoTwoFactor)
+      T.send(b, '/time set 1000')
+      await T.expect(b, /Set the time to 1000/)
+      await logout(b)
+      await T.setConfig({ twoFactor: 'ops' })
+
+      // A quien no es op no le afecta
+      other = await login('TfaNoOp', '127.0.0.162')
+      await T.expectNo(other, L.msgTwoFactorScanRequiredOps, 500)
+      T.send(other, '/me free_noop')
+      await T.expect(other, /free_noop/)
+      await T.quit(other)
+
+      // El op sin ella: tras la contraseña, a la jaula con el QR hasta activarla
+      await T.sleep(1100) // cooldown de loginCooldownMs desde el /login anterior
+      b = await joinOk('TfaOp', '127.0.0.161')
+      await T.expect(b, L.msgLoginRequest)
+      T.send(b, `/login ${PW}`)
+      await T.expect(b, L.msgTwoFactorScanRequiredOps)
+      const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+      await T.expectNo(b, L.msgAuthenticated, 300)
+      T.send(b, '/time set 2000')
+      await T.expect(b, L.msgUseCommands)
+      T.send(b, '/me jailed_op')
+      await T.expect(b, L.msgUseCommands)
+      T.send(b, `/2fa ${await nextCode(secret)}`)
+      await T.expect(b, L.msgTwoFactorEnabled)
+      await T.expect(b, L.msgAuthenticated)
+      // Control: ya fuera de la jaula, con sus permisos de op
+      T.send(b, '/time set 3000')
+      await T.expect(b, /Set the time to 3000/)
+      // Es obligatoria para él: no puede quitársela (se rechaza antes de mirar el código)
+      T.send(b, '/2fa off 123456')
+      await T.expect(b, L.errTwoFactorRequiredOnServer)
+      await logout(b)
+
+      // Con ella, solo se le pide el código, como a cualquiera
+      await T.sleep(1100)
+      b = await login2fa('TfaOp', '127.0.0.161', secret)
+      await T.expectNo(b, L.msgTwoFactorScanRequiredOps, 300)
+      T.send(b, '/time set 4000')
+      await T.expect(b, /Set the time to 4000/)
+    } finally {
+      await T.setConfig({ twoFactor: 'optional' })
+      await T.rcon('deop TfaOp')
+    }
+  })
+
+  // Cuenta en Modo Online sin pasar por /online (que consultaría a la API real de Mojang): se
+  // registra offline y se marca como premium en la base de datos, conservando su UUID
+  async function makePremium (name, ip, onlineUUID) {
+    const b = await register(name, ip)
+    await logout(b)
+    T.db('UPDATE users SET isPremium = 1, onlineUUID = ?, playerUUID = ? WHERE username = ?',
+      [onlineUUID, T.offlineUUID(name), name.toLowerCase()], { write: true })
+    await T.premium(name, onlineUUID)
+  }
+
+  await test('2fa: an Online Mode account can enable it; a Mojang join then asks only the code, and a grace session skips it', async () => {
+    const NAME = 'TfaPrem'
+    await makePremium(NAME, '127.0.0.170', '00000000-0000-4000-8000-0000000002fa')
+    try {
+      let b = await joinOk(NAME, '127.0.0.170')
+      await T.expect(b, L.msgAutoLogin)
+      const secret = await enable2fa(b)
+      await logout(b)
+      // Mojang lo confirma, pero falta el código: sigue en la jaula, sin pedirle contraseña
+      b = await joinOk(NAME, '127.0.0.170')
+      await T.expect(b, L.msgTwoFactorCodeRequest)
+      await T.expectNo(b, L.msgAutoLogin, 500)
+      T.send(b, '/me jailed_premium')
+      await T.expect(b, L.msgUseCommands)
+      T.send(b, `/2fa ${wrongCode(secret)}`)
+      T.assert(/\(1\/5/.test(await T.expect(b, L.errTwoFactorWrongCode)), 'code failures not counted')
+      await T.sleep(1100)
+      T.send(b, `/2fa ${await nextCode(secret)}`)
+      await T.expect(b, L.msgAutoLogin)
+      T.send(b, '/me free_premium')
+      await T.expect(b, /free_premium/)
+      // Sesión de gracia: ni código
+      await T.quit(b)
+      await T.waitGone(NAME)
+      b = await joinOk(NAME, '127.0.0.170')
+      await T.expect(b, L.msgSessionRestored)
+      await logout(b)
+      // Mojang confirma la cuenta desde otra IP, pero nadie escribe el código (sesión robada):
+      // aviso específico al dueño en su siguiente entrada
+      b = await joinOk(NAME, '127.0.0.171')
+      await T.expect(b, L.msgTwoFactorCodeRequest)
+      await T.quit(b)
+      await T.waitGone(NAME)
+      await T.sleep(300)
+      T.assert(T.user(NAME).totpMissedAt != null, 'missed code not recorded for a Mojang join')
+      b = await joinOk(NAME, '127.0.0.170')
+      await T.expect(b, L.msgTwoFactorCodeRequest)
+      await T.sleep(1100)
+      T.send(b, `/2fa ${await nextCode(secret)}`)
+      await T.expect(b, L.msgAutoLogin)
+      await T.expect(b, L.msgTwoFactorMissedMojang)
+    } finally {
+      T.notPremium(NAME)
+    }
+  })
+
+  await test('2fa: with twoFactor "ops" an Online Mode operator without it also stays in the jail until /2fa', async () => {
+    const NAME = 'TfaPOp'
+    await makePremium(NAME, '127.0.0.172', '00000000-0000-4000-8000-0000000003fa')
+    await T.rcon(`op ${NAME}`)
+    await T.setConfig({ twoFactor: 'ops' })
+    try {
+      // Mojang lo identifica, pero no basta: un token de sesión robado también pasa por Mojang
+      const b = await joinOk(NAME, '127.0.0.172')
+      await T.expect(b, L.msgTwoFactorScanRequiredOps)
+      const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+      await T.expectNo(b, L.msgAutoLogin, 300)
+      T.send(b, '/time set 5000')
+      await T.expect(b, L.msgUseCommands)
+      T.send(b, `/2fa ${await nextCode(secret)}`)
+      await T.expect(b, L.msgTwoFactorEnabled)
+      await T.expect(b, L.msgAutoLogin)
+      T.send(b, '/time set 6000')
+      await T.expect(b, /Set the time to 6000/)
+    } finally {
+      await T.setConfig({ twoFactor: 'optional' })
+      await T.rcon(`deop ${NAME}`)
+      T.notPremium(NAME)
+    }
+  })
+
+  await test('2fa: with twoFactor "everyone" nobody leaves the jail without it; mod payloads wait for the setup; a reload to "optional" lets them in', async () => {
+    const NAME = 'TfaEvery'
+    const ACTION = 'directauth_test:action' // paquete de la mod de pruebas (ver "Otras mods" más abajo)
+    // Cuentas de antes de exigirla
+    let old = await register('TfaOld', '127.0.0.174'); await logout(old)
+    old = await register('TfaOld2', '127.0.0.175'); await logout(old)
+    await T.setConfig({ twoFactor: 'everyone', loginTimeout: 5 })
+    try {
+      await T.rcon('datest clear')
+      // Registro nuevo: se queda en la jaula con el QR hasta confirmar el código
+      const b = await joinOk(NAME, '127.0.0.173')
+      await T.expect(b, L.msgWelcome)
+      await T.sleep(3500)
+      T.send(b, `/register ${PW}`)
+      await T.expect(b, L.msgTwoFactorScanRequired)
+      const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+      // Solo las dos líneas del QR (la de cuenta registrada sobra: la del QR ya dice que sigue)
+      await T.sleep(300)
+      T.assert(chatLines(b).length === 2, `register + required setup sent ${chatLines(b).length} chat lines: ${JSON.stringify(chatLines(b))}`)
+      T.send(b, '/me jailed_setup')
+      await T.expect(b, L.msgUseCommands)
+      T.sendPayload(b, ACTION, 'held_setup')
+      // El plazo de loginTimeout volvió a empezar al registrarse (ya pasaron más de 5 s desde la entrada)
+      await T.sleep(3000)
+      await T.expectConnected(b, 100)
+      T.assert((await T.datestLog(NAME)).length === 0, 'a mod payload ran before the setup')
+      T.send(b, '/2fa off 123456')
+      await T.expect(b, L.errNotAuthenticated)
+      // El código, escrito en el chat
+      T.send(b, await nextCode(secret))
+      await T.expect(b, L.msgTwoFactorEnabled)
+      T.send(b, '/me free_setup')
+      await T.expect(b, /free_setup/)
+      await T.sleep(500)
+      T.assert((await T.datestLog(NAME)).includes('action:held_setup'), 'held mod payload not delivered after the setup')
+      // Con "everyone" no se puede quitar
+      T.send(b, `/2fa off ${await nextCode(secret)}`)
+      await T.expect(b, L.errTwoFactorRequiredOnServer)
+      await T.quit(b)
+
+      // Cuenta sin ella: tras la contraseña, a configurarla; repetir /login no hace nada
+      old = await joinOk('TfaOld', '127.0.0.174')
+      await T.expect(old, L.msgLoginRequest)
+      T.send(old, `/login ${PW}`)
+      await T.expect(old, L.msgTwoFactorScanRequired)
+      const oldSecret = (await T.expect(old, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+      await T.sleep(300)
+      T.assert(chatLines(old).length === 2, `login + required setup sent ${chatLines(old).length} chat lines: ${JSON.stringify(chatLines(old))}`)
+      T.send(old, `/login ${PW}`)
+      await T.expect(old, L.msgTwoFactorRequired)
+      T.send(old, `/2fa ${await nextCode(oldSecret)}`)
+      await T.expect(old, L.msgTwoFactorEnabled)
+      await T.expect(old, L.msgAuthenticated)
+      await T.quit(old)
+
+      // Esperando a configurarla cuando el admin vuelve a "optional": entra sin ella
+      old = await joinOk('TfaOld2', '127.0.0.175')
+      T.send(old, `/login ${PW}`)
+      await T.expect(old, L.msgTwoFactorScanRequired)
+      await T.setConfig({ twoFactor: 'optional' })
+      await T.expect(old, L.msgAuthenticated)
+      T.assert(T.user('TfaOld2').totpSecret == null, 'enabled without a code')
+      T.send(old, '/me free_old2')
+      await T.expect(old, /free_old2/)
+    } finally {
+      await T.setConfig({ twoFactor: 'optional', loginTimeout: 60 })
+    }
+  })
+
+  await test('2fa: with twoFactor "disabled" nobody can set it up, but accounts that have it keep it and can turn it off', async () => {
+    let has = await register('TfaDisOn', '127.0.0.176')
+    const secret = await enable2fa(has)
+    await logout(has)
+    const none = await register('TfaDisOff', '127.0.0.177')
+    await T.setConfig({ twoFactor: 'disabled' })
+    try {
+      T.send(none, '/2fa')
+      await T.expect(none, L.errTwoFactorDisabledOnServer)
+      T.assert(T.user('TfaDisOff').totpSecret == null, 'set up while disabled')
+      // Sigue pidiéndose el código a quien ya la tenía
+      has = await login2fa('TfaDisOn', '127.0.0.176', secret)
+      T.send(has, `/2fa off ${await nextCode(secret)}`)
+      await T.expect(has, L.msgTwoFactorDisabled)
+      T.assert(T.user('TfaDisOn').totpSecret == null, 'not turned off')
+    } finally {
+      await T.setConfig({ twoFactor: 'optional' })
+    }
+  })
+
+  await test('2fa: an account kept for the downgrade test', async () => {
+    // restart.js (con DOWNGRADE_REF) comprueba que una versión anterior deja entrar a esta cuenta
+    // solo con la contraseña, y que al volver a esta versión se le pide otra vez el código
+    const b = await register('TfaKeep', '127.0.0.162')
+    await enable2fa(b)
+  })
+
   // ========== Hashes antiguos ==========
   await test('legacy hashes log in and end up in the format 1.1/1.2 can read', async () => {
     const make = (iters) => {
@@ -568,7 +1201,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
   })
 
   await test('database: a fresh database gets the current schema and no backup', async () => {
-    T.assert(T.schemaVersion() === 3, `user_version ${T.schemaVersion()}`)
+    T.assert(T.schemaVersion() === 4, `user_version ${T.schemaVersion()}`)
     T.assert(T.dbBackups().length === 0, `unexpected backups: ${T.dbBackups()}`)
   })
 
@@ -704,6 +1337,31 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     T.assert(T.serverLogSince(logAt).includes('instead of the account'), 'no warning in the server log')
     T.db("UPDATE users SET playerUUID = NULL WHERE username = 'baduuid'", [], { write: true })
     await login('BadUuid', '127.0.0.46')
+  })
+
+  await test('premium: a connection of an Online Mode account keeps its preloaded account when another one of the account leaves mid-login', async () => {
+    const NAME = process.env.PRELOAD || 'Preload'
+    const ONLINE = '00000000-0000-4000-8000-00000000a0a0'
+    // Juega con su UUID offline, distinta de la de Mojang: el login tiene que cambiarla
+    await makePremium(NAME, '127.0.0.192', ONLINE)
+    try {
+      const first = await joinOk(NAME, '127.0.0.192')
+      await T.expect(first, L.msgAutoLogin)
+      // La segunda conexión espera a Mojang 3 s; la primera sale mientras tanto
+      await T.premium(NAME, ONLINE, { delayMs: 3000 })
+      const asked = T.hasJoinedRequests(NAME)
+      const pending = T.join(NAME, '127.0.0.193', { timeout: 30000 })
+      for (let i = 0; i < 100 && T.hasJoinedRequests(NAME) === asked; i++) await T.sleep(50)
+      T.assert(T.hasJoinedRequests(NAME) > asked, 'the second connection never asked Mojang')
+      await T.quit(first)
+      await T.waitGone(NAME)
+      const second = await pending
+      T.assert(second.spawned && second.connected, `second connection turned away: ${second.kickReason}`)
+      await T.expect(second, L.msgAutoLogin)
+      T.assert(second._client.uuid === T.offlineUUID(NAME), `joined as ${second._client.uuid}`)
+    } finally {
+      T.notPremium(NAME)
+    }
   })
 
   // ========== UUID de la cuenta (/directauth uuid, elección en /online) ==========
@@ -1063,6 +1721,98 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     const pos = JSON.parse(fs.readFileSync(path.join(T.CFG_DIR, 'DirectAuth_positions.json'), 'utf8'))
     T.assert(!pos[T.offlineUUID(NEVER)], 'never-played player stored')
     T.assert(pos[T.offlineUUID(POSCHK)], 'jailed player not stored')
+  })
+
+  // ========== Posición escondida al entrar (HiddenPositions) ==========
+  const firstPos = (b) => b.positions[0] && [b.positions[0].x, b.positions[0].y, b.positions[0].z]
+  const hiddenLine = (name) => new RegExp(`${name} joined hidden at spawn; real position`)
+
+  await test('hidden join: a returning jailed player gets the spawn first (dimension, position, entities); the file keeps the real position; /login restores it', async () => {
+    const NAME = process.env.HIDE || 'Hide'
+    const REAL = [296.5, 70, 296.5]
+    let b = await register(NAME, '127.0.0.194')
+    // Una posición de muerte (vanilla la envía en el paquete de login: brújula de recuperación)
+    await T.rcon(`tp ${NAME} 30 -60 -30`)
+    await T.sleep(500)
+    await T.rcon(`kill ${NAME}`)
+    await T.sleep(1500)
+    // Su posición real: una plataforma en el Nether, con un armor stand al lado
+    await T.rcon('execute in minecraft:the_nether run forceload add 288 288 304 304')
+    for (let i = 0; i < 100 && !/Successfully/.test(await T.rcon('execute in minecraft:the_nether run fill 292 69 292 300 74 300 minecraft:air')); i++) await T.sleep(100)
+    await T.rcon('execute in minecraft:the_nether run fill 292 69 292 300 69 300 minecraft:obsidian')
+    await T.rcon('kill @e[type=armor_stand,tag=hideTest]')
+    await T.rcon('execute in minecraft:the_nether run summon minecraft:armor_stand 298.5 70 296.5 {Tags:["hideTest"],NoGravity:1b,CustomName:\'"HideStand"\'}')
+    await T.rcon(`execute in minecraft:the_nether run tp ${NAME} ${REAL.join(' ')}`)
+    await T.sleep(1500)
+    T.assert((await T.dimOf(NAME)) === 'minecraft:the_nether', `setup: in ${await T.dimOf(NAME)}`)
+    await logout(b)
+
+    // Desde otra IP: ni el paquete de login, ni la primera posición, ni las entidades de su sitio
+    b = await joinOk(NAME, '127.0.0.195')
+    await T.expect(b, L.msgLoginRequest)
+    await T.sleep(1000)
+    T.assert(b.loginPacket && b.loginPacket.worldState.name === 'minecraft:overworld', `login packet dimension: ${b.loginPacket && b.loginPacket.worldState.name}`)
+    T.assert(T.near(firstPos(b), SPAWN, 2), `first position sent: ${firstPos(b)}`)
+    T.assert(!b.positions.some((p) => T.near([p.x, p.y, p.z], REAL, 20)), `real position sent: ${JSON.stringify(b.positions.map((p) => [p.x, p.y, p.z]))}`)
+    const standId = b.registry.entitiesByName.armor_stand.id
+    const near = b.entitySpawns.filter((e) => e.type === standId || T.near([e.x, e.y, e.z], REAL, 20))
+    T.assert(near.length === 0, `entities of its real position sent: ${JSON.stringify(near.map((e) => [e.type, e.x, e.y, e.z]))}`)
+    // La brújula de recuperación sigue igual: la posición de muerte llega en el paquete de login
+    const death = b.loginPacket.worldState.death
+    T.assert(death && death.dimensionName === 'minecraft:overworld' && death.location.x === 30 && death.location.z === -30,
+      `death location: ${JSON.stringify(death)}`)
+    T.assert(hiddenLine(NAME).test(T.serverLogSince(b.logOffset)), 'no "joined hidden" line in the server log')
+    // En disco sigue la posición real (autoguardado, cierre inesperado, desinstalar DirectAuth...)
+    await T.rcon('save-all')
+    const saved = await T.playerFile(T.offlineUUID(NAME))
+    T.assert(saved.Dimension === 'minecraft:the_nether' && T.near(saved.Pos, REAL), `saved: ${saved.Dimension} ${saved.Pos}`)
+    // Pero la entidad está en el spawn (lo que ve /data)
+    T.assert(T.near(await T.posOf(NAME), SPAWN, 2), `jailed at ${await T.posOf(NAME)}`)
+
+    // Control positivo: /login lo devuelve a su sitio, y vuelve a ver el armor stand
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgAuthenticated)
+    await T.sleep(1500)
+    T.assert((await T.dimOf(NAME)) === 'minecraft:the_nether' && T.near(await T.posOf(NAME), REAL), `after /login at ${await T.dimOf(NAME)} ${await T.posOf(NAME)}`)
+    T.assert(b.entitySpawns.some((e) => e.type === standId), 'control: armor stand not sent after /login')
+    // Ya autenticado, sus guardados escriben donde está
+    await T.rcon(`execute in minecraft:the_nether run tp ${NAME} 297.5 70 297.5`)
+    await T.sleep(500)
+    await T.rcon('save-all')
+    const after = await T.playerFile(T.offlineUUID(NAME))
+    T.assert(T.near(after.Pos, [297.5, 70, 297.5], 0.5), `saved after /login: ${after.Pos}`)
+    await T.rcon('kill @e[type=armor_stand,tag=hideTest]')
+    await T.rcon('execute in minecraft:the_nether run forceload remove 288 288 304 304')
+  })
+
+  await test('hidden join: grace sessions and Online Mode auto-logins are not hidden (the first position is the real one)', async () => {
+    const GR = process.env.HIDE_GR || 'HideGrace'
+    let g = await register(GR, '127.0.0.196')
+    await T.rcon(`tp ${GR} 600 -60 600`)
+    await T.sleep(800)
+    await T.quit(g)
+    await T.waitGone(GR)
+    g = await joinOk(GR, '127.0.0.196')
+    await T.expect(g, L.msgSessionRestored)
+    T.assert(T.near(firstPos(g), [600.5, -60, 600.5]), `grace: first position ${firstPos(g)}`)
+    T.assert(!hiddenLine(GR).test(T.serverLogSince(g.logOffset)), 'grace: logged as hidden')
+
+    const PR = process.env.HIDE_PR || 'HidePrem'
+    const ONLINE = '00000000-0000-4000-8000-00000000b1de'
+    let p = await register(PR, '127.0.0.197')
+    await T.rcon(`tp ${PR} 620 -60 600`)
+    await T.sleep(800)
+    await logout(p)
+    T.db('UPDATE users SET isPremium = 1, onlineUUID = ?, playerUUID = ? WHERE username = ?', [ONLINE, T.offlineUUID(PR), PR.toLowerCase()], { write: true })
+    await T.premium(PR, ONLINE)
+    try {
+      p = await joinOk(PR, '127.0.0.198')
+      await T.expect(p, L.msgAutoLogin)
+      T.assert(T.near(firstPos(p), [620.5, -60, 600.5]), `premium: first position ${firstPos(p)}`)
+      T.assert(!hiddenLine(PR).test(T.serverLogSince(p.logOffset)), 'premium: logged as hidden')
+    } finally {
+      T.notPremium(PR)
+    }
   })
 
   await test('admin commands over RCON return their result', async () => {

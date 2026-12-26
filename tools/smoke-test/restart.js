@@ -39,6 +39,15 @@ async function register (name, ip) {
       const pos = JSON.parse(fs.readFileSync(POS_FILE, 'utf8'))
       T.assert(pos[T.offlineUUID('Persist')], 'position not stored before stop')
       await register('Online1', '127.0.0.91')
+      // Cuenta con verificación en dos pasos que aún escribe el código cuando el servidor para
+      const t = await register('TfaStop', '127.0.0.102')
+      T.db('UPDATE users SET totpSecret = ? WHERE username = ?', ['JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', 'tfastop'], { write: true })
+      T.send(t, '/logout')
+      await T.expectKick(t, L.msgLogoutSuccess)
+      const t2 = await joinOk('TfaStop', '127.0.0.102')
+      await T.expect(t2, L.msgLoginRequest)
+      T.send(t2, `/login ${PW}`)
+      await T.expect(t2, L.msgTwoFactorCodeRequest)
       const inflight = await register('Inflight', '127.0.0.92')
       T.send(inflight, '/logout')
       await T.expectKick(inflight, L.msgLogoutSuccess)
@@ -58,6 +67,9 @@ async function register (name, ip) {
       const start = log.match(/\[(\d\d:\d\d:\d\d)\].*Stopping the server/)
       const end = log.match(/\[(\d\d:\d\d:\d\d)\][^\n]*All dimensions are saved/)
       console.log('      shutdown:', start && start[1], '->', end && end[1])
+      // Parar el servidor no es irse sin el código: ni aviso al dueño ni al admin
+      T.assert(T.user('TfaStop').totpMissedAt == null, 'the server stop recorded a missed code for TfaStop')
+      T.assert(!/without passing two-step verification/.test(log), 'the server stop logged a missed code')
       const p = await joinOk('Persist', '127.0.0.90')
       await T.expect(p, L.msgLoginRequest)
       T.send(p, `/login ${PW}`)
@@ -90,7 +102,7 @@ async function register (name, ip) {
       // Copia automática al actualizar una base de datos de una versión anterior
       const backups = T.dbBackups()
       T.assert(backups.length === 1, `expected one automatic backup, got ${backups}`)
-      T.assert(T.schemaVersion() === 3, `schema not upgraded: ${T.schemaVersion()}`)
+      T.assert(T.schemaVersion() === 4, `schema not upgraded: ${T.schemaVersion()}`)
       const { DatabaseSync } = require('node:sqlite')
       const copy = new DatabaseSync(path.join(T.CFG_DIR, backups[0]), { readOnly: true })
       const copied = copy.prepare('SELECT COUNT(*) AS c FROM users').get().c
@@ -118,7 +130,9 @@ async function register (name, ip) {
         ['RegA', PW], // registrada con esta versión
         ['OldTen', 'legacy1'], // hash de la 1.0.0 actualizado por esta versión
         ['OldDev', 'legacy1'], // hash de 3 partes normalizado por esta versión
-        ['Lock', 'newpass1'] // contraseña cambiada con /directauth resetpass en esta versión
+        ['Lock', 'newpass1'], // contraseña cambiada con /directauth resetpass en esta versión
+        // Con verificación en dos pasos: una versión anterior no la conoce y solo pide la contraseña
+        ['TfaKeep', PW]
       ]
       let ip = 130
       for (const [name, pw] of accounts) {
@@ -131,12 +145,48 @@ async function register (name, ip) {
     })
   } else if (phase === 're-upgrade') {
     await T.test('re-upgrade: back on this version, no new backup and logins still work', async () => {
-      T.assert(T.schemaVersion() === 3, `schema ${T.schemaVersion()}`)
+      T.assert(T.schemaVersion() === 4, `schema ${T.schemaVersion()}`)
       T.assert(T.dbBackups().length === 1, `backups: ${T.dbBackups()}`)
       const b = await joinOk('RegA', '127.0.0.140')
       await T.expect(b, L.msgLoginRequest)
       T.send(b, `/login ${PW}`)
       await T.expect(b, L.msgAuthenticated)
+      // La versión anterior no tocó la verificación en dos pasos: vuelve a pedirse el código
+      const secret = T.user('TfaKeep').totpSecret
+      T.assert(secret, 'TfaKeep lost its two-step verification')
+      const k = await joinOk('TfaKeep', '127.0.0.141')
+      await T.expect(k, L.msgLoginRequest)
+      T.send(k, `/login ${PW}`)
+      await T.expect(k, L.msgTwoFactorCodeRequest)
+      await T.sleep(1100)
+      T.send(k, `/2fa ${await T.nextCode(secret)}`)
+      await T.expect(k, L.msgAuthenticated)
+    })
+  } else if (phase === 'online-mode') {
+    // Servidor online-mode (ONLINE_MODE=true en server.sh): también pasan por la jaula, y Mojang
+    // no es un segundo paso, así que twoFactor "everyone" se exige igual
+    await T.test('online-mode server: with twoFactor "everyone" a new player stays in the jail until the code', async () => {
+      const NAME = 'TfaOnlineSrv'
+      const SECRET_RX = /([A-Z2-7]{4}(?: [A-Z2-7]{4}){7})/
+      await T.premium(NAME, '5c1e3a9f-7b2d-4e61-9a8c-0d4f2b6e1a73')
+      await T.setConfig({ twoFactor: 'everyone' })
+      try {
+        const b = await joinOk(NAME, '127.0.0.103')
+        await T.expect(b, L.msgWelcome)
+        await T.sleep(1100)
+        T.send(b, `/register ${PW}`)
+        await T.expect(b, L.msgTwoFactorScanRequired)
+        const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+        T.send(b, '/me jailed_online')
+        await T.expect(b, L.msgUseCommands)
+        T.send(b, `/2fa ${await T.nextCode(secret)}`)
+        await T.expect(b, L.msgTwoFactorEnabled)
+        // Control positivo: ya fuera de la jaula
+        T.send(b, '/me free_online')
+        await T.expect(b, /free_online/)
+      } finally {
+        await T.setConfig({ twoFactor: 'optional' })
+      }
     })
   } else if (phase === 'tr') {
     await T.test('turkish locale: legacy rows lowercased with the system locale are still found', async () => {

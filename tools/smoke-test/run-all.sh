@@ -1,5 +1,6 @@
 #!/bin/bash
-# Pasada completa sobre un mundo limpio: compila, tests en caliente, reinicios y locale turco.
+# Pasada completa sobre un mundo limpio: compila, tests en caliente, reinicios, servidor
+# online-mode y locale turco.
 # Sale con código distinto de 0 si falla algún test.
 source "$(dirname "$0")/common.sh"
 
@@ -45,6 +46,11 @@ if [ -n "$DOWNGRADE_REF" ]; then
   start_server || exit 1
   node restart.js re-upgrade || fail=1
 fi
+
+echo "=== Online-mode server"
+stop_server || fail=1
+ONLINE_MODE=true start_server || exit 1
+node restart.js online-mode || fail=1
 
 echo "=== Turkish locale"
 stop_server || fail=1

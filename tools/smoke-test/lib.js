@@ -77,6 +77,13 @@ function join (username, ip = '127.0.0.1', { timeout = 20000, options = {}, chan
     bot.windows = []
     bot.extendedWindows = []
     bot.playerInfo = []
+    // Lo que vanilla envía al entrar (paquete de login, posiciones, entidades), desde el primer paquete
+    bot.loginPacket = null
+    bot.positions = []
+    bot.entitySpawns = []
+    bot._client.on('login', (p) => { bot.loginPacket = p })
+    bot._client.on('position', (p) => bot.positions.push(p))
+    bot._client.on('spawn_entity', (p) => bot.entitySpawns.push(p))
     // Canales de juego de mods que el cliente dice soportar, como un cliente de Fabric con la mod:
     // sin esto las mods (ServerPlayNetworking.canSend) no le envían esos paquetes. Fabric API solo
     // acepta los canales de juego durante la configuración con el protocolo común entre loaders:
@@ -274,17 +281,27 @@ async function closeRcon () { if (rconClient) await rconClient.end().catch(() =>
 // entra como premium. El resto recibe 204, como un cliente que no ha entrado con su cuenta.
 const SESSION_PORT = 25580
 const premiumProfiles = new Map()
+// Consultas hasJoined recibidas por nombre (en minúsculas)
+const hasJoinedCount = new Map()
 let sessionServer = null
-/** El próximo login de {@code name} lo confirma Mojang con esta UUID. Devuelve la skin que llevará. */
-async function premium (name, id) {
+/**
+ * El próximo login de {@code name} lo confirma Mojang con esta UUID. Devuelve la skin que llevará.
+ * Con delayMs, la respuesta tarda eso (para hacer algo mientras ese login espera a Mojang).
+ */
+async function premium (name, id, { delayMs = 0 } = {}) {
   const textures = Buffer.from(JSON.stringify({ timestamp: Date.now(), profileId: id.replace(/-/g, ''), profileName: name, textures: {} })).toString('base64')
-  premiumProfiles.set(name.toLowerCase(), { id: id.replace(/-/g, ''), name, properties: [{ name: 'textures', value: textures }] })
+  premiumProfiles.set(name.toLowerCase(), { profile: { id: id.replace(/-/g, ''), name, properties: [{ name: 'textures', value: textures }] }, delayMs })
   if (!sessionServer) {
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, 'http://localhost')
-      const profile = url.pathname === '/session/minecraft/hasJoined' && premiumProfiles.get(String(url.searchParams.get('username')).toLowerCase())
-      res.writeHead(profile ? 200 : 204, { 'content-type': 'application/json' })
-      res.end(profile ? JSON.stringify(profile) : undefined)
+      const name = String(url.searchParams.get('username')).toLowerCase()
+      const entry = url.pathname === '/session/minecraft/hasJoined' && premiumProfiles.get(name)
+      if (url.pathname === '/session/minecraft/hasJoined') hasJoinedCount.set(name, (hasJoinedCount.get(name) || 0) + 1)
+      const answer = () => {
+        res.writeHead(entry ? 200 : 204, { 'content-type': 'application/json' })
+        res.end(entry ? JSON.stringify(entry.profile) : undefined)
+      }
+      if (entry && entry.delayMs) setTimeout(answer, entry.delayMs); else answer()
     })
     // Solo se guarda si escucha: si el puerto está ocupado, cada premium() vuelve a fallar con el error
     await new Promise((resolve, reject) => server.once('error', reject).listen(SESSION_PORT, '127.0.0.1', resolve))
@@ -294,6 +311,8 @@ async function premium (name, id) {
   return textures
 }
 const notPremium = (name) => premiumProfiles.delete(name.toLowerCase())
+/** Cuántas veces ha preguntado el servidor a Mojang (hasJoined) por este nombre. */
+const hasJoinedRequests = (name) => hasJoinedCount.get(name.toLowerCase()) || 0
 
 // --- SQLite (solo lectura salvo que se pida) ---
 function db (sql, params = [], { write = false } = {}) {
@@ -385,6 +404,51 @@ function verifiesLikeOldVersions (storedHash, password) {
   return expected.length === actual.length && expected.equals(actual)
 }
 
+// --- Verificación en dos pasos: el bot hace de app de autenticación (RFC 6238, SHA1, 30 s, 6 dígitos) ---
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+function base32Decode (s) {
+  let bits = 0; let value = 0; const out = []
+  for (const c of s.replace(/[\s=]/g, '').toUpperCase()) {
+    value = ((value << 5) | B32.indexOf(c)) & 0xffff; bits += 5
+    if (bits >= 8) { out.push((value >>> (bits - 8)) & 0xff); bits -= 8 }
+  }
+  return Buffer.from(out)
+}
+const stepNow = () => Math.floor(Date.now() / 30000)
+function totpAt (secret, step) {
+  const counter = Buffer.alloc(8)
+  counter.writeBigUInt64BE(BigInt(step))
+  const h = require('crypto').createHmac('sha1', base32Decode(secret)).update(counter).digest()
+  const o = h[h.length - 1] & 0x0f
+  return String((h.readUInt32BE(o) & 0x7fffffff) % 1000000).padStart(6, '0')
+}
+// Último paso usado por secreto: el servidor no acepta dos veces el mismo paso (ni uno anterior)
+const usedSteps = new Map()
+/**
+ * Código válido que no se ha usado: el del paso actual o, si ya se usó, el siguiente (el servidor
+ * acepta ±1 paso). Solo espera si ya se usaron los dos. Marca el paso como usado.
+ */
+async function nextCode (secret) {
+  const want = Math.max((usedSteps.get(secret) ?? -Infinity) + 1, stepNow())
+  while (want > stepNow() + 1) await sleep(250)
+  usedSteps.set(secret, want)
+  return totpAt(secret, want)
+}
+/** Código de 6 dígitos que no vale ahora (distinto de los de la ventana ±1). */
+function wrongCode (secret) {
+  const valid = [-1, 0, 1].map((d) => totpAt(secret, stepNow() + d))
+  let c = 123456
+  while (valid.includes(String(c))) c++
+  return String(c)
+}
+
+/** Fichero guardado del jugador (playerdata/<uuid>.dat), simplificado: { Pos: [x, y, z], Dimension, ... }. */
+async function playerFile (uuid) {
+  const nbt = require('prismarine-nbt') // dependencia de mineflayer
+  const { parsed } = await nbt.parse(fs.readFileSync(path.join(WORLD, 'playerdata', `${uuid}.dat`)))
+  return nbt.simplify(parsed)
+}
+
 function schemaVersion () {
   return db('PRAGMA user_version')[0].user_version
 }
@@ -398,5 +462,6 @@ module.exports = {
   RUN, WORLD, CFG_DIR, sleep, strip, lang, re, join, send, expect, expectNo, expectKick, expectConnected,
   quit, quitAll, waitGone, rcon, closeRcon, db, user, readConfig, setConfig, offlineUUID, serverLogSince, serverLogSize,
   test, summary, assert, posOf, dimOf, countItem, near, verifiesLikeOldVersions, schemaVersion, dbBackups,
-  sendPayload, received, datestLog, premium, notPremium, registerChannels, sendArchPayload
+  sendPayload, received, datestLog, premium, notPremium, hasJoinedRequests, totpAt, nextCode, wrongCode, playerFile,
+  registerChannels, sendArchPayload
 }
