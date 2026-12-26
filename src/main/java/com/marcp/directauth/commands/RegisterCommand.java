@@ -87,7 +87,11 @@ public class RegisterCommand {
             case IP_LIMIT_REACHED ->
                 player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().errIpLimitReached));
             case OK -> {
-                player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgRegistered));
+                // Si tiene que activar la verificación en dos pasos, la línea del QR ya dice que
+                // sigue (y cada línea de chat de más tapa el mapa)
+                if (!TwoFactorCommand.mustSetUp(player, false)) {
+                    player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgRegistered));
+                }
                 // Con twoFactor "everyone" (o "ops", si ya es op), antes de salir de la jaula tiene
                 // que activar la verificación en dos pasos
                 TwoFactorCommand.finishOrRequireSetup(player, false, (p, hasTwoFactor) -> {

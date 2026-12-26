@@ -61,6 +61,15 @@ public class LoginManager {
     //   verificación en dos pasos y sigue en la jaula hasta activarla; lo que haría su login al
     //   terminar; recibe el jugador y si su cuenta tiene ya la verificación en dos pasos.
     private final Map<UUID, BiConsumer<ServerPlayer, Boolean>> requiredSetups = new ConcurrentHashMap<>();
+    // - tiene el QR en pantalla (ranura de la barra rápida donde está y desde cuándo): no recibe
+    //   chat de jugadores, que lo taparía
+    private final Map<UUID, QrView> qrViews = new ConcurrentHashMap<>();
+
+    private record QrView(int slot, long since) {}
+
+    // El servidor no sabe si el cliente perdió el mapa (una resincronización de esa ranura): pasado
+    // este tiempo vuelve a recibir el chat aunque no haya cambiado de ranura
+    private static final long QR_VIEW_MAX_MS = 2 * 60 * 1000L;
 
     /**
      * Identidad ya comprobada de una cuenta con verificación en dos pasos.
@@ -177,6 +186,7 @@ public class LoginManager {
         awaitingCode.remove(player.getUUID());
         setupSecrets.remove(player.getUUID());
         requiredSetups.remove(player.getUUID());
+        qrViews.remove(player.getUUID());
         preLoginCache.remove(accountKey(player)); // Limpiar también la caché al desconectar
     }
 
@@ -235,6 +245,37 @@ public class LoginManager {
 
     public void clearSetupSecret(ServerPlayer player) {
         setupSecrets.remove(player.getUUID());
+        qrViews.remove(player.getUUID());
+    }
+
+    /** QrMap acaba de poner el QR en esta ranura de su barra rápida (vuelve a empezar si ya lo tenía). */
+    public void startQrView(ServerPlayer player, int slot) {
+        qrViews.put(player.getUUID(), new QrView(slot, System.currentTimeMillis()));
+    }
+
+    public void endQrView(ServerPlayer player) {
+        qrViews.remove(player.getUUID());
+    }
+
+    /**
+     * true si tiene el QR en pantalla: sigue en la ranura donde se le puso y no han pasado
+     * {@link #QR_VIEW_MAX_MS}. Al cambiar de ranura lo quita el paquete de ranura seleccionada;
+     * aquí se vuelve a mirar por si la cambió otra cosa (un comando, otra mod). Hilo del servidor.
+     */
+    public boolean isViewingQr(ServerPlayer player) {
+        QrView view = qrViews.get(player.getUUID());
+        if (view == null) return false;
+        if (player.getInventory().selected != view.slot() || System.currentTimeMillis() - view.since() > QR_VIEW_MAX_MS) {
+            qrViews.remove(player.getUUID(), view);
+            return false;
+        }
+        return true;
+    }
+
+    /** El jugador ha seleccionado otra ranura: si era la del QR, ya no lo está mirando. */
+    public void onSelectedSlotChanged(ServerPlayer player) {
+        QrView view = qrViews.get(player.getUUID());
+        if (view != null && player.getInventory().selected != view.slot()) qrViews.remove(player.getUUID(), view);
     }
 
     /**

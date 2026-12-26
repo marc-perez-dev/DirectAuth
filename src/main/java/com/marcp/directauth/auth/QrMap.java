@@ -31,7 +31,9 @@ public final class QrMap {
 
     /** Pone el mapa en la mano del jugador (solo en su cliente). */
     public static void show(ServerPlayer player, String text) {
-        QrCode qr = QrCode.encodeText(text, QrCode.Ecc.MEDIUM);
+        // Corrección de errores baja: es una imagen en pantalla (nada la ensucia), y así cabe en
+        // una versión más pequeña, con módulos de 2 píxeles en vez de 1
+        QrCode qr = QrCode.encodeText(text, QrCode.Ecc.LOW);
         byte[] colors = render(qr);
         player.connection.send(new ClientboundMapItemDataPacket(MAP_ID, (byte) 0, true, null,
             new MapItemSavedData.MapPatch(0, 0, SIZE, SIZE, colors)));
@@ -39,12 +41,16 @@ public final class QrMap {
         ItemStack map = new ItemStack(Items.FILLED_MAP);
         map.set(DataComponents.MAP_ID, MAP_ID);
         map.set(DataComponents.ITEM_NAME, Component.literal(DirectAuth.getConfig().getLang().txtTwoFactorMapName));
+        int slot = player.getInventory().selected;
         player.connection.send(new ClientboundContainerSetSlotPacket(ClientboundContainerSetSlotPacket.PLAYER_INVENTORY, 0,
-            player.getInventory().selected, map));
+            slot, map));
+        // Mientras lo mira, sin chat de jugadores que tape el mapa (MixinServerPlayerChat)
+        DirectAuth.getLoginManager().startQrView(player, slot);
     }
 
     /** Devuelve al cliente lo que de verdad tiene en las ranuras de la barra rápida. */
     public static void hide(ServerPlayer player) {
+        DirectAuth.getLoginManager().endQrView(player);
         for (int slot = 0; slot < 9; slot++) {
             player.connection.send(new ClientboundContainerSetSlotPacket(ClientboundContainerSetSlotPacket.PLAYER_INVENTORY, 0,
                 slot, player.getInventory().getItem(slot).copy()));

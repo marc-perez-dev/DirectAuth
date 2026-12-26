@@ -15,6 +15,7 @@
     "MixinServerPlayerOpenMenu",
     "MixinPlayerList",
     "MixinServerPlayerSave",
+    "MixinServerPlayerChat",
     "ServerGamePacketListenerAccessor"
   ],
   "injectors": {

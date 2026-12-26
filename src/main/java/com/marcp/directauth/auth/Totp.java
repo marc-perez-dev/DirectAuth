@@ -93,9 +93,12 @@ public final class Totp {
      * @param issuer el servidor, para que el jugador distinga esta entrada de otras.
      */
     public static String otpauthUri(String issuer, String account, String secret) {
-        String label = encode(issuer) + ":" + encode(account);
-        return "otpauth://totp/" + label + "?secret=" + secret + "&issuer=" + encode(issuer)
-            + "&algorithm=SHA1&digits=" + DIGITS + "&period=" + STEP_SECONDS;
+        // La cuenta lleva también el servidor: Duo Mobile ignora el emisor de las cuentas que no
+        // tiene en su catálogo y solo enseña esta parte (las demás apps lo ven repetido)
+        String label = encode(issuer) + ":" + encode(account + " @ " + issuer);
+        // Sin algorithm/digits/period: SHA1, 6 y 30 son los valores por defecto del formato, y cada
+        // byte de menos mantiene el QR en una versión con módulos más grandes en el mapa
+        return "otpauth://totp/" + label + "?secret=" + secret + "&issuer=" + encode(issuer);
     }
 
     /** El secreto en grupos de 4 letras, más fácil de teclear a mano en la app. */

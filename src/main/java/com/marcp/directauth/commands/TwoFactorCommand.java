@@ -119,7 +119,7 @@ public class TwoFactorCommand {
             return;
         }
         DirectAuth.getLoginManager().requireSetup(player, finish);
-        send(player, policy() == TwoFactorPolicy.OPS ? lang().msgTwoFactorRequiredOps : lang().msgTwoFactorRequired);
+        // La línea del QR ya dice que es obligatoria (cuanto menos chat, menos tapa el mapa)
         showSetup(player);
     }
 
@@ -166,20 +166,26 @@ public class TwoFactorCommand {
         send(player, lang().msgOpNoTwoFactor);
     }
 
-    /** Enseña el QR (y la clave a mano) del secreto que se está configurando. */
+    /**
+     * Enseña el QR (y la clave a mano) del secreto que se está configurando. Solo dos líneas
+     * cortas: el chat dibuja una franja oscura por línea que tapa la parte de abajo del mapa.
+     * Quien está en la jaula puede escribir el código en el chat (no lo ve nadie); quien ya juega
+     * tiene que usar /2fa, porque su chat sí lo verían los demás.
+     */
     private static void showSetup(ServerPlayer player) {
         String secret = DirectAuth.getLoginManager().getOrCreateSetupSecret(player);
         String uri = Totp.otpauthUri(issuer(player.getServer()), player.getGameProfile().getName(), secret);
         QrMap.show(player, uri);
 
         LangConfig lang = lang();
-        send(player, lang.msgTwoFactorSetup);
-        send(player, lang.msgTwoFactorSecret);
+        String instruction = !DirectAuth.getLoginManager().isSetupRequired(player) ? lang.msgTwoFactorScan
+            : policy() == TwoFactorPolicy.OPS ? lang.msgTwoFactorScanRequiredOps
+            : lang.msgTwoFactorScanRequired;
+        send(player, instruction);
         player.sendSystemMessage(Component.literal(Totp.formatSecret(secret)).withStyle(style -> style
             .withColor(ChatFormatting.AQUA)
             .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, secret))
-            .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(lang.txtClickToCopy)))));
-        send(player, lang.msgTwoFactorSetupConfirm);
+            .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(lang.txtTwoFactorKeyHover)))));
     }
 
     /** Nombre con el que la app muestra la cuenta: el de la config o, si no hay, el MOTD sin formato. */
