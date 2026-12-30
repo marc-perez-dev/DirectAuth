@@ -222,7 +222,11 @@ public final class ClientDriver {
     public boolean waitFor(BooleanSupplier condition, long timeoutMs) throws Exception {
         long end = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < end) {
-            if (onClient(condition::getAsBoolean)) return true;
+            try {
+                if (CompletableFuture.supplyAsync(condition::getAsBoolean, mc).get(2, TimeUnit.SECONDS)) return true;
+            } catch (TimeoutException e) {
+                // Al salir de un mundo, Minecraft descarta las tareas pendientes (dropAllTasks): se vuelve a preguntar
+            }
             Thread.sleep(100);
         }
         return false;
