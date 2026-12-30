@@ -10,6 +10,7 @@
     "MixinServerGamePacketListenerImpl",
     "MixinRconConsoleSource",
     "MixinItemPhysicPackets",
+    "MixinWorldSwitcherLogin",
     "MixinServerCommonPacketListenerImpl",
     "MixinConnection",
     "MixinServerPlayerOpenMenu",

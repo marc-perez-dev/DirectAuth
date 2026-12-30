@@ -176,6 +176,12 @@ public final class HiddenPositions {
         return real != null && real.dimension() != Level.OVERWORLD && real.dimension() == to;
     }
 
+    /** La dimensión real de un jugador escondido; {@code dimension} si no lo está (MixinWorldSwitcherLogin). */
+    public static ResourceKey<Level> realDimension(UUID player, ResourceKey<Level> dimension) {
+        Real real = hidden.get(player);
+        return real == null ? dimension : real.dimension();
+    }
+
     /** Ejecuta un guardado en disco del jugador (PlayerList.save): solo ahí se escribe la posición real. */
     public static <T> T savingToDisk(Supplier<T> save) {
         boolean previous = savingToDisk.get();
