@@ -20,10 +20,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -209,7 +211,11 @@ public final class ClientDriver {
     public boolean waitFor(BooleanSupplier condition, long timeoutMs) throws Exception {
         long end = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < end) {
-            if (onClient(condition::getAsBoolean)) return true;
+            try {
+                if (CompletableFuture.supplyAsync(condition::getAsBoolean, mc).get(2, TimeUnit.SECONDS)) return true;
+            } catch (TimeoutException e) {
+                // Al salir de un mundo, Minecraft descarta las tareas pendientes (dropAllTasks): se vuelve a preguntar
+            }
             Thread.sleep(100);
         }
         return false;
@@ -268,7 +274,9 @@ public final class ClientDriver {
     }
 
     public List<String> chatSinceMark() {
-        return List.copyOf(chat.subList(Math.min(chatMark, chat.size()), chat.size()));
+        // Una sola instantánea: subList de una CopyOnWriteArrayList falla si llega un mensaje entretanto
+        String[] snapshot = chat.toArray(new String[0]);
+        return List.of(Arrays.copyOfRange(snapshot, Math.min(chatMark, snapshot.length), snapshot.length));
     }
 
     /** Clase de la pantalla abierta ("none" si no hay). */
