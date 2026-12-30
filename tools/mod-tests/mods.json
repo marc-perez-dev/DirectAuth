@@ -1,5 +1,11 @@
 {
   "mods": {
+    "dimension-localized-inventories": {
+      "file": "DimensionLocalizedInventories-1.20.1-1.9FE.jar",
+      "url": "https://cdn.modrinth.com/data/r2VKmjc0/versions/zJ8KXcF9/DimensionLocalizedInventories-1.20.1-1.9FE.jar",
+      "sha512": "9a8862dd6773537d7a1355b5d19ea5be30616db6ccb04205c74d5c096913c5531b46170e2b33823cbfbbf4180f438d642e33ddb88cb2e7fadf48a1c02b78ce21",
+      "side": "both"
+    },
     "origins": {
       "file": "origins-forge-1.20.1-1.10.0.9-all.jar",
       "url": "https://cdn.modrinth.com/data/jl3m2lR9/versions/vynFXywM/origins-forge-1.20.1-1.10.0.9-all.jar",
@@ -162,6 +168,20 @@
   "scenarios": {
     "baseline": {
       "mods": []
+    },
+    "dimension-localized-inventories": {
+      "mods": [
+        "dimension-localized-inventories"
+      ],
+      "serverFiles": {
+        "config/dimensioninventories.toml": "[\"Configs for Dimension Localized Inventories\"]\n\"Excluded Dimensions\" = [\"minecraft:overworld\", \"minecraft:the_nether\"]\n"
+      },
+      "restarts": true,
+      "capture": {
+        "dimension": "minecraft:the_end",
+        "x": 1234.5,
+        "z": -5678.5
+      }
     },
     "origins": {
       "mods": [

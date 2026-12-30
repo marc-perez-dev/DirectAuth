@@ -46,6 +46,11 @@ final class ServerCommands {
         LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("mt")
             .requires(source -> source.hasPermission(2))
             .then(Commands.literal("ping").executes(ctx -> reply(ctx.getSource(), "mt pong")))
+            // Una caída: el proceso muere sin guardar ni sacar a los jugadores (ClientDriver.restartServer)
+            .then(Commands.literal("crash").executes(ctx -> {
+                Runtime.getRuntime().halt(1);
+                return 0;
+            }))
             // Estadística personalizada (p. ej. vampirism:amount_bitten)
             .then(Commands.literal("stat")
                 .then(Commands.argument("player", EntityArgument.player())

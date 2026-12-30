@@ -71,6 +71,10 @@ other mods so the bots can check how DirectAuth treats them:
 - `/datest log <player>`: what the server received from that player (payloads, menu button clicks).
 - `/datest screen|data <player> <value>`, `/datest menu <player> <tag>`: send a payload or open a menu
   from the server; `/datest screenmenu <player> <tag>` opens it with Forge's `NetworkHooks.openScreen`.
+- `/datest op <name> <uuid> <level> <bypass>`, `/datest ban <name> <uuid> <hours> <reason>` (0 hours =
+  permanent): list entries that vanilla's commands cannot create.
+- For players whose names start with `DimEv`, the log also has the dimension change events other mods
+  see (`travel:<where the entity is>><to>`, `changed:<from>><to>`).
 - Players whose names start with `Scr` or `MenuLogin` get a screen payload or a menu when they
   join; new players named `TpFirst…`/`TpLast…` are teleported to 100.5 -60 100.5 on their first join,
   before or after DirectAuth's own join handler.
@@ -106,7 +110,8 @@ Some tests provoke errors on purpose; `run-all.sh` prints them at the end:
 ## Two-step verification
 
 The bots act as the authenticator app: `lib.js` computes the codes (RFC 6238: HMAC-SHA1, 30 s
-steps, 6 digits) from the key `/2fa` shows in the chat. The server accepts each step only once,
+steps, 6 digits) from the key that clicking `/2fa`'s chat button copies (`expectSecret()`, which also
+checks that the key is not in the chat text, because the client logs it). The server accepts each step only once,
 so `nextCode()` uses the current step or the next one and waits only when both are used; a few
 2FA tests can take up to 30 s longer for that reason.
 

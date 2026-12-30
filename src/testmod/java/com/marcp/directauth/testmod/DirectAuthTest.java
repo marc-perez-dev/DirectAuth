@@ -1,13 +1,20 @@
 package com.marcp.directauth.testmod;
 
+import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.commands.arguments.UuidArgument;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.players.ServerOpListEntry;
+import net.minecraft.server.players.UserBanListEntry;
 import net.minecraft.stats.Stats;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.SimpleContainer;
@@ -18,6 +25,7 @@ import net.minecraft.world.inventory.MenuType;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.ServerChatEvent;
+import net.minecraftforge.event.entity.EntityTravelToDimensionEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.fml.common.Mod;
@@ -29,6 +37,7 @@ import net.minecraftforge.network.event.EventNetworkChannel;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
 
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -95,6 +104,21 @@ public class DirectAuthTest {
         MinecraftForge.EVENT_BUS.addListener(EventPriority.LOWEST, DirectAuthTest::onLoginLast);
         // Como una mod que lee el chat (la IA de aldeanos de MCA): lo ve antes que nadie, incluso si luego se cancela
         MinecraftForge.EVENT_BUS.addListener(EventPriority.HIGHEST, true, (ServerChatEvent event) -> log(event.getPlayer(), "chat:" + event.getRawText()));
+        // Como una mod con un inventario por dimensión: de dónde sale y adónde va el jugador
+        MinecraftForge.EVENT_BUS.addListener((EntityTravelToDimensionEvent event) -> {
+            if (event.getEntity() instanceof ServerPlayer player && isDimEvents(player)) {
+                log(player, "travel:" + player.level().dimension().location().getPath() + ">" + event.getDimension().location().getPath());
+            }
+        });
+        MinecraftForge.EVENT_BUS.addListener((PlayerEvent.PlayerChangedDimensionEvent event) -> {
+            if (isDimEvents(event.getEntity())) {
+                log(event.getEntity(), "changed:" + event.getFrom().location().getPath() + ">" + event.getTo().location().getPath());
+            }
+        });
+    }
+
+    private static boolean isDimEvents(Player player) {
+        return player.getGameProfile().getName().startsWith("DimEv");
     }
 
     /** Un mensaje de un String; los del cliente se procesan en el hilo del servidor. */
@@ -201,6 +225,31 @@ public class DirectAuthTest {
                             reply(ctx.getSource(), "datest data sent");
                             return 1;
                         }))))
+            // Entradas que los comandos de vanilla no pueden crear: otro nivel de operador, un baneo con fecha
+            .then(Commands.literal("op")
+                .then(Commands.argument("name", StringArgumentType.word())
+                    .then(Commands.argument("uuid", UuidArgument.uuid())
+                        .then(Commands.argument("level", IntegerArgumentType.integer(1, 4))
+                            .then(Commands.argument("bypass", BoolArgumentType.bool())
+                                .executes(ctx -> {
+                                    ctx.getSource().getServer().getPlayerList().getOps().add(new ServerOpListEntry(
+                                        listed(ctx), IntegerArgumentType.getInteger(ctx, "level"), BoolArgumentType.getBool(ctx, "bypass")));
+                                    reply(ctx.getSource(), "datest op added");
+                                    return 1;
+                                }))))))
+            .then(Commands.literal("ban")
+                .then(Commands.argument("name", StringArgumentType.word())
+                    .then(Commands.argument("uuid", UuidArgument.uuid())
+                        .then(Commands.argument("hours", IntegerArgumentType.integer(0))
+                            .then(Commands.argument("reason", StringArgumentType.word())
+                                .executes(ctx -> {
+                                    int hours = IntegerArgumentType.getInteger(ctx, "hours"); // 0 = para siempre
+                                    ctx.getSource().getServer().getPlayerList().getBans().add(new UserBanListEntry(
+                                        listed(ctx), null, "datest", hours == 0 ? null : new Date(System.currentTimeMillis() + hours * 3_600_000L),
+                                        StringArgumentType.getString(ctx, "reason")));
+                                    reply(ctx.getSource(), "datest ban added");
+                                    return 1;
+                                }))))))
             .then(Commands.literal("menu")
                 .then(Commands.argument("player", EntityArgument.player())
                     .then(Commands.argument("tag", StringArgumentType.word())
@@ -217,6 +266,10 @@ public class DirectAuthTest {
                             reply(ctx.getSource(), "datest screenmenu requested");
                             return 1;
                         })))));
+    }
+
+    private static GameProfile listed(CommandContext<CommandSourceStack> ctx) {
+        return new GameProfile(UuidArgument.getUuid(ctx, "uuid"), StringArgumentType.getString(ctx, "name"));
     }
 
     private static void reply(CommandSourceStack source, String text) {
