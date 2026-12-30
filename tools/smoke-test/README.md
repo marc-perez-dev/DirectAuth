@@ -81,6 +81,11 @@ stands in for other mods so the bots can check how DirectAuth treats them:
   `/datest xmenu <player> <tag>` (Fabric API `ExtendedScreenHandlerFactory`, opened on the client by
   the `fabric-screen-handler-api-v1:open_screen` payload): send a payload or open a menu from the
   server.
+- `/datest op <name> <uuid> <level> <bypass>`, `/datest ban <name> <uuid> <hours> <reason>` (0 hours =
+  permanent): list entries that vanilla's commands cannot create.
+- For players whose names start with `DimEv`, the log also has the dimension changes other mods see
+  (`changed:<from>><to>`, from Fabric API's `AFTER_PLAYER_CHANGE_WORLD`; it has no event before the
+  trip, so there is no `travel:` entry as on `main`).
 - Players whose names start with `Scr`, `MenuLogin` or `XMenuLogin` get a screen payload or a menu
   from `ServerPlayConnectionEvents.JOIN`; new players named `TpFirst…` are teleported to
   100.5 -60 100.5 from `JOIN` (mid `placeNewPlayer`, before DirectAuth's join handler) and
@@ -119,7 +124,8 @@ Some tests provoke errors on purpose; `run-all.sh` prints them at the end:
 ## Two-step verification
 
 The bots act as the authenticator app: `lib.js` computes the codes (RFC 6238: HMAC-SHA1, 30 s
-steps, 6 digits) from the key `/2fa` shows in the chat. The server accepts each step only once,
+steps, 6 digits) from the key that clicking `/2fa`'s chat button copies (`expectSecret()`, which also
+checks that the key is not in the chat text, because the client logs it). The server accepts each step only once,
 so `nextCode()` uses the current step or the next one and waits only when both are used; a few
 2FA tests can take up to 30 s longer for that reason.
 

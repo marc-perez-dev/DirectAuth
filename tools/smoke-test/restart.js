@@ -131,7 +131,8 @@ async function register (name, ip) {
         ['OldTen', 'legacy1'], // hash de la 1.0.0 actualizado por esta versión
         ['OldDev', 'legacy1'], // hash de 3 partes normalizado por esta versión
         ['Lock', 'newpass1'], // contraseña cambiada con /directauth resetpass en esta versión
-        // Con verificación en dos pasos: una versión anterior no la conoce y solo pide la contraseña
+        // Con verificación en dos pasos: la 1.4.0 también pide el código; una anterior no la conoce
+        // y solo pide la contraseña
         ['TfaKeep', PW]
       ]
       let ip = 130
@@ -139,7 +140,16 @@ async function register (name, ip) {
         const b = await joinOk(name, `127.0.0.${ip++}`)
         await T.expect(b, L.msgLoginRequest)
         T.send(b, `/login ${pw}`)
-        await T.expect(b, L.msgAuthenticated)
+        if (name === 'TfaKeep') {
+          const reply = await T.expect(b, new RegExp(`${T.re(L.msgAuthenticated).source}|${T.re(L.msgTwoFactorCodeRequest).source}`, 's'))
+          if (T.re(L.msgTwoFactorCodeRequest).test(reply)) {
+            await T.sleep(1100)
+            T.send(b, `/2fa ${await T.nextCode(T.user(name).totpSecret)}`)
+            await T.expect(b, L.msgAuthenticated)
+          }
+        } else {
+          await T.expect(b, L.msgAuthenticated)
+        }
         await T.quit(b)
       }
     })
@@ -159,6 +169,8 @@ async function register (name, ip) {
       T.send(k, `/login ${PW}`)
       await T.expect(k, L.msgTwoFactorCodeRequest)
       await T.sleep(1100)
+      // El login en la versión anterior (otro proceso de node) pudo gastar ya el código de ahora
+      while (Math.floor(Date.now() / 30000) <= (T.user('TfaKeep').totpLastStep ?? 0)) await T.sleep(500)
       T.send(k, `/2fa ${await T.nextCode(secret)}`)
       await T.expect(k, L.msgAuthenticated)
     })
@@ -167,7 +179,6 @@ async function register (name, ip) {
     // no es un segundo paso, así que twoFactor "everyone" se exige igual
     await T.test('online-mode server: with twoFactor "everyone" a new player stays in the jail until the code', async () => {
       const NAME = 'TfaOnlineSrv'
-      const SECRET_RX = /([A-Z2-7]{4}(?: [A-Z2-7]{4}){7})/
       await T.premium(NAME, '5c1e3a9f-7b2d-4e61-9a8c-0d4f2b6e1a73')
       await T.setConfig({ twoFactor: 'everyone' })
       try {
@@ -176,7 +187,7 @@ async function register (name, ip) {
         await T.sleep(1100)
         T.send(b, `/register ${PW}`)
         await T.expect(b, L.msgTwoFactorScanRequired)
-        const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+        const secret = await T.expectSecret(b)
         T.send(b, '/me jailed_online')
         await T.expect(b, L.msgUseCommands)
         T.send(b, `/2fa ${await T.nextCode(secret)}`)
@@ -187,6 +198,35 @@ async function register (name, ip) {
       } finally {
         await T.setConfig({ twoFactor: 'optional' })
       }
+    })
+    await T.test('online-mode server: /directauth uuid leaves the operator and whitelist entries where they are', async () => {
+      // Aquí la UUID guardada en la cuenta no se usa: el jugador sigue entrando con la de Mojang
+      const NAME = 'ListOnlineSrv'
+      const MOJANG = crypto.randomUUID(); const OTHER = crypto.randomUUID()
+      const listed = (file, uuid) => JSON.parse(fs.readFileSync(path.join(T.RUN, file), 'utf8')).some((e) => e.uuid === uuid)
+      await T.premium(NAME, MOJANG)
+      let b = await joinOk(NAME, '127.0.0.236')
+      await T.expect(b, L.msgWelcome)
+      await T.sleep(1100)
+      T.send(b, `/register ${PW}`)
+      await T.expect(b, L.msgRegistered)
+      await T.rcon(`op ${NAME}`)
+      await T.rcon(`whitelist add ${NAME}`)
+      T.assert(listed('ops.json', MOJANG) && listed('whitelist.json', MOJANG), 'setup: not listed')
+      const out = await T.rcon(`directauth uuid ${NAME} ${OTHER}`)
+      T.assert(T.re(L.msgAdminUuidChanged).test(out) && !T.re(L.msgAdminUuidLists).test(out), `answer: ${JSON.stringify(out)}`)
+      T.assert(T.user(NAME).playerUUID === OTHER, 'the UUID was not stored')
+      T.assert(listed('ops.json', MOJANG) && listed('whitelist.json', MOJANG), 'entries taken from the UUID the player joins with')
+      T.assert(!listed('ops.json', OTHER) && !listed('whitelist.json', OTHER), 'entries added to a UUID nobody joins with')
+      await T.waitGone(NAME)
+      await T.sleep(1100)
+      b = await joinOk(NAME, '127.0.0.236')
+      await T.expect(b, L.msgLoginRequest)
+      T.send(b, `/login ${PW}`)
+      await T.expect(b, L.msgAuthenticated)
+      T.assert(b._client.uuid === MOJANG, `joined as ${b._client.uuid}`)
+      T.send(b, '/time set 1800')
+      await T.expect(b, /Set the time to 1800/)
     })
   } else if (phase === 'tr') {
     await T.test('turkish locale: legacy rows lowercased with the system locale are still found', async () => {

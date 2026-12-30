@@ -10,6 +10,7 @@ const net = require('net')
 const zlib = require('zlib')
 const crypto = require('crypto')
 const { spawn, execFileSync } = require('child_process')
+const { startCapture } = require('./capture')
 
 const HERE = __dirname
 const REPO = path.resolve(HERE, '../..')
@@ -33,6 +34,8 @@ const CLIENT_HOME = path.join(RUNS, '_client')
 const FABRIC_PROFILE = `fabric-loader-${LOADER}-${MC}`
 const SERVER_PORT = 25570
 const RCON_PORT = 25580
+// Con "capture", el cliente entra por el proxy de capture.js
+const CAPTURE_PORT = 25571
 const RCON_PASSWORD = 'modtests'
 const USERNAME = 'ModTester'
 // El arnés remapeado a intermediary (con los comandos /mt) para el servidor y el cliente de producción
@@ -64,7 +67,7 @@ async function fetchFile (url, file, expected = {}) {
   // Unos pocos reintentos: los miles de assets del cliente se descargan de uno en uno
   for (let attempt = 1; ; attempt++) {
     try {
-      const res = await fetch(url, { headers: { 'User-Agent': 'marcp/DirectAuth-modtests' } })
+      const res = await fetch(url, { headers: { 'User-Agent': 'minecraft-mod-tests' } })
       if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
       fs.writeFileSync(file + '.part', Buffer.from(await res.arrayBuffer()))
       break
@@ -392,6 +395,7 @@ function prepareDirs (scenario, mods, apiJar) {
     'spawn-monsters': 'false',
     difficulty: 'peaceful',
     motd: 'DirectAuth mod tests',
+    ...(MANIFEST.scenarios[scenario].capture ? { 'network-compression-threshold': '-1' } : {}),
     ...(MANIFEST.scenarios[scenario].serverProperties || {})
   }
   fs.writeFileSync(path.join(server, 'server.properties'), Object.entries(props).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')
@@ -588,25 +592,42 @@ async function runScenario (scenario, apiJar) {
     // Con otherModsDefaultsVersion al día, DirectAuth no vuelve a añadir los ids por defecto quitados
     fs.writeFileSync(file, JSON.stringify({ otherModsDefaultsVersion: 1000, ...config }, null, 2) + '\n')
   }
-  const server = await startServer(serverLog)
+  let server = await startServer(serverLog)
   let client = null
+  let capture = null
+  // Con "restarts", un escenario puede parar o tirar el servidor (ClientDriver.restartServer): se
+  // vuelve a arrancar con el mismo mundo
+  let finished = false
+  let restarts = 0
+  let restarting = Promise.resolve()
+  const restartOnExit = (child) => child.exited.then(() => {
+    if (finished) return
+    restarting = startServer(path.join(dirs.dir, `server-restart-${++restarts}.log`))
+      .then((next) => { server = next; restartOnExit(next) }, (e) => log(`  ${e.message}`))
+  })
+  if (def.restarts) restartOnExit(server)
   try {
+    if (def.capture) capture = await startCapture(CAPTURE_PORT, SERVER_PORT, def.capture)
     for (const cmd of def.serverSetup || []) await rconCommand(cmd)
     client = startProcess('client', clientCommand(dirs.client), [
       `-Xmx${def.clientMemory || '2G'}`,
       ...(def.clientJvmArgs || []),
       `-Ddirectauth.modtest.scenario=${scenario}`,
       `-Ddirectauth.modtest.out=${results}`,
-      `-Ddirectauth.modtest.server=127.0.0.1:${SERVER_PORT}`,
+      `-Ddirectauth.modtest.server=127.0.0.1:${capture ? CAPTURE_PORT : SERVER_PORT}`,
       `-Ddirectauth.modtest.rcon=${RCON_PORT}`
     ], [], dirs.client, clientLog,
     ['xvfb-run', '-a', '-s', '-screen 0 1280x720x24'])
     const code = await Promise.race([client.exited, sleep((def.timeoutMinutes || 15) * 60000).then(() => 'timeout')])
     if (code === 'timeout') log(`  client timed out, see ${clientLog}`)
   } finally {
+    finished = true
     if (client) await stopProcess(client)
+    await restarting
     await stopProcess(server, () => rconCommand('stop'))
+    if (capture) capture.close()
   }
+  if (capture) for (const r of capture.results()) fs.appendFileSync(results, JSON.stringify(r) + '\n')
   const ok = report(scenario, results, clientLog)
   log(`  ${scenario}: ${Math.round((Date.now() - started) / 1000)} s`)
   return ok

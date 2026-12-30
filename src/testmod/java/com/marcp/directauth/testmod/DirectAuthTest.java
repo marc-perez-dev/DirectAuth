@@ -1,9 +1,14 @@
 package com.marcp.directauth.testmod;
 
+import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.context.CommandContext;
 import io.netty.buffer.ByteBuf;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -12,6 +17,7 @@ import net.fabricmc.fabric.api.screenhandler.v1.ExtendedScreenHandlerType;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.commands.arguments.UuidArgument;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
@@ -20,6 +26,8 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.players.ServerOpListEntry;
+import net.minecraft.server.players.UserBanListEntry;
 import net.minecraft.stats.Stats;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.SimpleMenuProvider;
@@ -31,6 +39,7 @@ import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -112,6 +121,12 @@ public class DirectAuthTest implements ModInitializer {
         // Como una mod que actúa al entrar: JOIN se dispara a mitad de PlayerList.placeNewPlayer,
         // antes del manejador de entrada de DirectAuth (al final de placeNewPlayer)
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> onJoin(handler.player));
+        // Como una mod con un inventario por dimensión: de dónde sale y adónde va el jugador
+        ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register((player, origin, destination) -> {
+            if (player.getGameProfile().getName().startsWith("DimEv")) {
+                log(player, "changed:" + origin.dimension().location().getPath() + ">" + destination.dimension().location().getPath());
+            }
+        });
     }
 
     private static ResourceLocation id(String path) {
@@ -295,6 +310,31 @@ public class DirectAuthTest implements ModInitializer {
                             reply(ctx.getSource(), sent ? "datest data sent" : "datest data: channel not declared by the client");
                             return sent ? 1 : 0;
                         }))))
+            // Entradas que los comandos de vanilla no pueden crear: otro nivel de operador, un baneo con fecha
+            .then(Commands.literal("op")
+                .then(Commands.argument("name", StringArgumentType.word())
+                    .then(Commands.argument("uuid", UuidArgument.uuid())
+                        .then(Commands.argument("level", IntegerArgumentType.integer(1, 4))
+                            .then(Commands.argument("bypass", BoolArgumentType.bool())
+                                .executes(ctx -> {
+                                    ctx.getSource().getServer().getPlayerList().getOps().add(new ServerOpListEntry(
+                                        listed(ctx), IntegerArgumentType.getInteger(ctx, "level"), BoolArgumentType.getBool(ctx, "bypass")));
+                                    reply(ctx.getSource(), "datest op added");
+                                    return 1;
+                                }))))))
+            .then(Commands.literal("ban")
+                .then(Commands.argument("name", StringArgumentType.word())
+                    .then(Commands.argument("uuid", UuidArgument.uuid())
+                        .then(Commands.argument("hours", IntegerArgumentType.integer(0))
+                            .then(Commands.argument("reason", StringArgumentType.word())
+                                .executes(ctx -> {
+                                    int hours = IntegerArgumentType.getInteger(ctx, "hours"); // 0 = para siempre
+                                    ctx.getSource().getServer().getPlayerList().getBans().add(new UserBanListEntry(
+                                        listed(ctx), null, "datest", hours == 0 ? null : new Date(System.currentTimeMillis() + hours * 3_600_000L),
+                                        StringArgumentType.getString(ctx, "reason")));
+                                    reply(ctx.getSource(), "datest ban added");
+                                    return 1;
+                                }))))))
             .then(Commands.literal("menu")
                 .then(Commands.argument("player", EntityArgument.player())
                     .then(Commands.argument("tag", StringArgumentType.word())
@@ -311,6 +351,10 @@ public class DirectAuthTest implements ModInitializer {
                             reply(ctx.getSource(), "datest xmenu requested");
                             return 1;
                         })))));
+    }
+
+    private static GameProfile listed(CommandContext<CommandSourceStack> ctx) {
+        return new GameProfile(UuidArgument.getUuid(ctx, "uuid"), StringArgumentType.getString(ctx, "name"));
     }
 
     private static void reply(CommandSourceStack source, String text) {

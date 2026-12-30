@@ -1,6 +1,14 @@
 {
   "_comment": "Mods de las pruebas con mods reales (Fabric 1.21.1), fijadas a la versi\u00f3n revisada. run.js las descarga en build/mod-cache y comprueba el sha512. side: both, client o server; requires: dependencias obligatorias que no van dentro del jar (Fabric API la pone run.js).",
   "mods": {
+    "dimensional-inventories": {
+      "version": "2.2.1+1.21.1",
+      "file": "dimensional-inventories-2.2.1+1.21.1.jar",
+      "url": "https://cdn.modrinth.com/data/gDomXOB6/versions/q7saBgRC/dimensional-inventories-2.2.1%2B1.21.1.jar",
+      "sha512": "9fc8f842dd7b1a1e580b7b0eedd973bc24a8e71e402e837a8d075d7592db6bab51a556619c40bb2c133f7b9dacbcb1fbc727850b4c16b541c48da6520efad7c6",
+      "side": "both",
+      "requires": []
+    },
     "origins": {
       "version": "1.13.0-pre.4+mc.1.21.1",
       "file": "Origins-1.13.0-pre.4+mc.1.21.1.jar",
@@ -183,6 +191,17 @@
   "scenarios": {
     "baseline": {
       "mods": []
+    },
+    "dimensional-inventories": {
+      "mods": [
+        "dimensional-inventories"
+      ],
+      "restarts": true,
+      "capture": {
+        "dimension": "minecraft:the_end",
+        "x": 1234.5,
+        "z": -5678.5
+      }
     },
     "origins": {
       "mods": [
