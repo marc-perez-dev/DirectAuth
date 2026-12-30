@@ -516,13 +516,17 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     const fire = async () => Number((await T.rcon(`data get entity ${NAME} Fire`)).match(/(-?\d+)s\s*$/)?.[1])
     const attack = async () => {
       await T.rcon(`damage ${NAME} 4 minecraft:mob_attack`)
-      const p = await T.posOf(NAME)
+      await T.sleep(700) // el golpe lo empuja
+      let p = await T.posOf(NAME)
       await T.rcon(`summon minecraft:splash_potion ${p[0]} ${p[1] + 2.5} ${p[2]} {Item:{id:"minecraft:splash_potion",count:1,components:{"minecraft:potion_contents":{potion:"minecraft:poison"}}}}`)
         .then((r) => /Summoned/.test(r) ? r : T.rcon(`summon minecraft:potion ${p[0]} ${p[1] + 2.5} ${p[2]} {Item:{id:"minecraft:splash_potion",count:1,components:{"minecraft:potion_contents":{potion:"minecraft:poison"}}}}`))
       await T.sleep(1000)
+      p = await T.posOf(NAME)
       await T.rcon(`summon minecraft:small_fireball ${p[0]} ${p[1] + 3} ${p[2]} {Motion:[0.0,-0.5,0.0]}`)
       await T.sleep(600)
     }
+    // Vanilla no deja golpear a quien acaba de entrar (60 ticks): antes de eso no se probaría nada
+    await T.sleep(3500)
     await attack()
     T.assert(b.health === 20, `took damage: ${b.health}`)
     T.assert(!(await worn()), 'the armour lost durability in the jail')
@@ -536,11 +540,13 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await T.expect(b, L.msgAuthenticated)
     await T.sleep(500)
     T.assert(await has('slowness') && !(await has('poison')) && (await fire()) <= 0, 'effects or fire changed at /login')
-    // Control positivo: lo mismo, ya fuera de la jaula
+    // Control positivo: lo mismo, ya fuera de la jaula. La vida más baja: con hambre llena se recupera
+    let lowest = b.health
+    b._client.on('update_health', (h) => { lowest = Math.min(lowest, h.health) })
     await attack()
     const burning = await fire()
     T.assert(await worn(), 'control: the armour did not wear after /login')
-    T.assert(b.health < 20, 'control: no damage after /login')
+    T.assert(lowest < 20, 'control: no damage after /login')
     T.assert(await has('poison'), 'control: not poisoned after /login')
     T.assert(burning > 0, `control: not on fire after /login (${burning})`)
     await T.rcon(`effect clear ${NAME}`)

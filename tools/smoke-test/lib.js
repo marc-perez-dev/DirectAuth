@@ -202,9 +202,23 @@ async function expectKick (bot, pattern, timeout = 6000) {
   // Si el servidor cierra mientras el bot aún le envía paquetes (un kick justo al entrar), el
   // cierre llega como reset y Linux descarta lo recibido sin leer, el paquete del kick incluido:
   // entonces cuenta el motivo con el que el servidor lo echó, según su log
-  if (!bot.kickReason && ['ECONNRESET', 'EPIPE'].includes(bot.lastError?.code)) bot.kickReason = await kickReasonInLog(bot)
+  if (!bot.kickReason && bot.username && ['ECONNRESET', 'EPIPE'].includes(bot.lastError?.code)) bot.kickReason = await kickReasonInLog(bot)
+  // Rechazado en el login, antes de tener nombre: a veces la librería del bot da la conexión por
+  // cerrada sin haber leído el motivo, que sí ha llegado a su socket (28 de 400 veces, sin error)
+  if (!bot.kickReason && !bot.username) bot.kickReason = await loginKickInLog(bot)
   if (!rx.test(bot.kickReason || '')) throw new Error(`${bot.username}: kick reason "${bot.kickReason}" does not match ${rx} (end: ${bot.endReason}, error: ${bot.lastError})`)
   return bot.kickReason
+}
+
+/** Motivo con el que el servidor rechazó un login desde la IP del bot ("Disconnecting /ip:puerto: …"), o null. */
+async function loginKickInLog (bot) {
+  const rx = new RegExp(`\\]: Disconnecting /${bot.ip.replace(/\./g, '\\.')}:\\d+: ([\\s\\S]*?)(?=\\n\\[|$)`, 'g')
+  for (let i = 0; i < 20; i++) {
+    const found = [...strip(serverLogSince(bot.logOffset > serverLogSize() ? 0 : bot.logOffset)).matchAll(rx)].pop()
+    if (found) return found[1].trim()
+    await sleep(100)
+  }
+  return null
 }
 
 async function kickReasonInLog (bot) {
@@ -214,7 +228,7 @@ async function kickReasonInLog (bot) {
   const rx = new RegExp(`\\]: (?:${name}|[^\\n]*?name=${name},[^\\n]*?) lost connection: ([\\s\\S]*?)(?=\\n\\[|$)`, 'g')
   for (let i = 0; i < 20; i++) {
     // Si el servidor se reinició después de entrar el bot, el log empieza de nuevo
-    const found = [...serverLogSince(bot.logOffset > serverLogSize() ? 0 : bot.logOffset).matchAll(rx)].pop()
+    const found = [...strip(serverLogSince(bot.logOffset > serverLogSize() ? 0 : bot.logOffset)).matchAll(rx)].pop()
     if (found) return found[1].trim()
     await sleep(100)
   }
