@@ -18,9 +18,9 @@ All database operations and password hashing run asynchronously, so the main ser
 * **Strong Security**: Passwords are hashed with PBKDF2WithHmacSHA256 using a unique salt per user.
 * **Online Auto-Login**: Players with a legitimate Mojang/Microsoft account can use `/online` to verify their account and skip typing passwords in future sessions. They keep their inventory, progress and every mod's data, and get their real skin.
 * **Two-Step Verification (optional)**: Players can protect their account with a code from an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, Authy...). The QR code to scan appears on a map in their hand, only on their screen. If someone types the right password but not the code, the owner is warned at their next login. Admins can require it for operators or for everyone, or turn it off.
-* **Session Grace Period**: If a player disconnects and reconnects within the configured grace period, they stay authenticated without logging in again.
+* **Session Grace Period**: If a player disconnects and reconnects within the configured grace period, they stay authenticated without logging in again. Joining with the same name from the same IP while still connected does not count: the new connection has to log in.
 * **Anti-Bot Protection**: Configurable registration delay and a maximum number of accounts per IP address.
-* **Strict Restrictions**: Unauthenticated players cannot move, chat or read other players' chat, interact with blocks/entities, drop, move or pick up items (inventory and container clicks are blocked), attack, gain XP, or regenerate health. If they respawn, they appear at world spawn instead of the account's bed or respawn anchor. A returning player who has to log in joins at world spawn: the server sends neither the account's position and dimension nor what is around it until they log in (a session within the grace period or an Online Mode login joins straight where the player left). Other mods' automation (`FakePlayer`s such as deployers or miners) is never restricted.
+* **Strict Restrictions**: Unauthenticated players cannot move, chat or read other players' chat, interact with blocks/entities, drop, move or pick up items (inventory and container clicks are blocked), attack, gain XP, or regenerate health. Hits on them do nothing: no damage, no armor wear, no fire and no harmful effects. If they respawn, they appear at world spawn instead of the account's bed or respawn anchor. A returning player who has to log in joins at world spawn: the server sends neither the account's position and dimension nor what is around it until they log in (a session within the grace period or an Online Mode login joins straight where the player left). Other mods' automation (`FakePlayer`s such as deployers or miners) is never restricted.
 * **Safe with Other Mods**: Until a player logs in, whatever their client sends to other mods waits and only runs once they authenticate (so someone using another player's name cannot release their Pokémon or pick their origin), op-only packets such as command block edits are ignored, and screens other mods open at first join (origin, Destiny, starter, race selection...) show up after `/register` or `/login` instead of covering the chat.
 * **Localization**: Ships with English (`en`) and Spanish (`es`); fully customizable message strings.
 
@@ -37,14 +37,14 @@ All database operations and password hashing run asynchronously, so the main ser
 | **/unregister** | `/unregister <password>` | Permanently deletes your own account (confirms with your password). |
 | **/online** | `/online <password>` | Verifies your account against Mojang's servers to enable auto-login from your next join. Your player data stays as it is (see [Online Mode](#online-mode)). If your Minecraft account already has a player in the world, you choose which one to keep. |
 | **/2fa** | `/2fa`, `/2fa <code>`, `/2fa off <code>` | Sets up two-step verification, enters its code after `/login`, or turns it off. See [Two-step verification](#two-step-verification). |
-| **/directauth confirm** | `/directauth confirm [option]` | Confirms a pending action when the mod requests it, or picks one of the options it offers. With two-step verification, `/changepassword` and `/unregister` are confirmed with `/directauth confirm <code>`. |
+| **/directauth confirm** | `/directauth confirm [option]` | Confirms a pending action when the mod requests it, or picks one of the options it offers. With two-step verification, `/changepassword`, `/unregister` and `/online` are confirmed with `/directauth confirm <code>`. |
 
 ### Admin commands (require OP level 4)
 
 | Command | Usage | Description |
 | :--- | :--- | :--- |
 | **/directauth online** | `/directauth online <user> <true\|false>` | Toggles a player's Online Mode. Enabling requires the player to be online and logged in the first time (their account keeps the UUID they play with, which depends on the exact case of their name); disabling always works. Nobody is kicked. |
-| **/directauth uuid** | `/directauth uuid <user> [offline\|mojang\|<uuid>]` | Shows the UUIDs of an account (the one it plays with, its offline and Mojang UUIDs, and whether the world has a player saved under each), or changes the UUID it plays with. See [Wrong player after moving a world](#wrong-player-after-moving-a-world). |
+| **/directauth uuid** | `/directauth uuid <user> [offline\|mojang\|<uuid>]` | Shows the UUIDs of an account (the one it plays with, its offline and Mojang UUIDs, and whether the world has a player saved under each), or changes the UUID it plays with, along with its whitelist, operator and ban entries. See [Wrong player after moving a world](#wrong-player-after-moving-a-world). |
 | **/directauth 2fa** | `/directauth 2fa <user> [off]` | Shows whether an account has two-step verification, or turns it off (for a player who lost their phone). |
 | **/directauth resetpass** | `/directauth resetpass <user> <newPassword>` | Resets a player's password, invalidates their saved sessions, lifts any failed-login lockout and kicks every connection of that account. |
 | **/directauth unregister** | `/directauth unregister <user>` | Force-deletes a player's account (and kicks them if online). |
@@ -56,10 +56,10 @@ All database operations and password hashing run asynchronously, so the main ser
 Any player can add a second step to their login: a 6-digit code from an authenticator app on their phone. Someone who learns their password still cannot get in without the phone.
 
 1. Log in and type `/2fa`. A map with a QR code appears in your hand. It only exists on your screen: nothing is added to your inventory. While it is in your hand, other players' chat is held back so it does not cover the code; switching to another hotbar slot brings the chat back.
-2. Scan it with your authenticator app, or click the key shown in the chat to copy it and add it to the app by hand.
-3. Type the code the app shows in the chat (or `/2fa <code>`). Other players don't see it. Until you do, nothing changes.
+2. Scan it with your authenticator app, or use the button in the chat to add the key by hand: clicking it copies the key, and hovering over it shows it.
+3. Type the code the app shows in the chat (or `/2fa <code>`). Other players don't see it. Until you do, nothing changes. Once you do, any other connection or saved session of your account is logged out.
 
-From then on, after `/login <password>` you type the code in the chat (or `/2fa <code>`). Reconnecting within the session grace period does not ask for it again. `/changepassword` and `/unregister` are confirmed with a code too, and `/2fa off <code>` turns it off.
+From then on, after `/login <password>` you type the code in the chat (or `/2fa <code>`). Reconnecting within the session grace period does not ask for it again. `/changepassword`, `/unregister` and `/online` are confirmed with a code too, and `/2fa off <code>` turns it off.
 
 If someone types your password correctly but does not get past the code, you are told at your next login, so you can change your password.
 
@@ -67,7 +67,7 @@ Players who log in with Online Mode can use it too. Mojang checks who signs in t
 
 For admins:
 
-* A player who loses their phone can ask an admin to run `/directauth 2fa <user> off`; they then log in with their password only and can set it up again.
+* A player who loses their phone can ask an admin to run `/directauth 2fa <user> off`; they then log in with their password only (or automatically, with Online Mode) and can set it up again.
 * `twoFactor` decides who must have it:
   * `optional` (default): each player decides. Operators who don't use it are reminded at login.
   * `ops`: an operator without it stays where they are with the QR code after logging in, until they set it up; this includes operators who log in with Online Mode. Other players are not affected. Someone you make an operator while they are playing keeps playing; it is asked from their next login.
@@ -92,7 +92,11 @@ A player's inventory, position, advancements and mod data are saved under their 
 * the account was made premium with DirectAuth 1.3.0 or older, which moved it to the Mojang UUID;
 * a player changed their name, which changes their offline UUID.
 
-When a player uses `/online` and their Minecraft account already has a player saved in the world, DirectAuth asks which one they want to keep; choosing their Minecraft account's player asks them to rejoin with it, and it is only loaded once Mojang confirms they own that account. An admin can fix any account with `/directauth uuid <user> mojang`, `offline` (the offline UUID of the name exactly as you type it) or a UUID. Nothing is moved or deleted, so it can always be undone: the account just loads the player saved under its new UUID from its next join, and connected players of that account are asked to rejoin.
+When a player uses `/online` and their Minecraft account already has a player saved in the world, DirectAuth asks which one they want to keep; choosing their Minecraft account's player asks them to rejoin with it, and it is only loaded once Mojang confirms they own that account. An admin can fix any account with `/directauth uuid <user> mojang`, `offline` (the offline UUID of the name exactly as you type it) or a UUID. No player data is moved or deleted, so it can always be undone: the account just loads the player saved under its new UUID from its next join, and connected players of that account are asked to rejoin.
+
+A player given to an account can only be opened by that account. After `/directauth uuid Bar <Foo's UUID>`, whoever joins as `Foo` is refused, even if `Foo` still has an account of its own, until an admin gives `Bar` another UUID.
+
+Minecraft's whitelist, operator list and ban list also go by UUID, so they follow the account: its entries (those with its name) move to the new UUID, and the command says which. Entries of another player on that UUID are left alone, so while `Bar` plays with `Foo`'s UUID, Minecraft applies `Foo`'s entries to it: if `Foo` is an operator, so is `Bar`. On servers with `online-mode=true` the lists are not changed. With `/online`, this happens when Mojang confirms the player owns the account, not before.
 
 ## Installation
 
