@@ -17,6 +17,14 @@
       "side": "server",
       "requires": []
     },
+    "world-switcher": {
+      "version": "1.5.2",
+      "file": "worldswitcher-1.5.2.jar",
+      "url": "https://cdn.modrinth.com/data/4JiVuE1B/versions/vFGshlQy/worldswitcher-1.5.2.jar",
+      "sha512": "472a348263f2004c37ff39b20704ba4737dda977deae21a571dc2fe490edcd146eb13eecf4f6caa8df783cdf5eb506cce190f2a14124cc6d52481f702f77bde6",
+      "side": "server",
+      "requires": []
+    },
     "neo-origins": {
       "version": "v2.2.30+1.21.1",
       "file": "neoorigins-2.2.30+1.21.1.jar",
@@ -310,6 +318,20 @@
       "restarts": true,
       "capture": {
         "dimension": "customworlds:iso",
+        "x": 1234.5,
+        "z": -5678.5
+      }
+    },
+    "world-switcher": {
+      "mods": [
+        "world-switcher"
+      ],
+      "serverSetup": [
+        "wsc world create iso 1"
+      ],
+      "restarts": true,
+      "capture": {
+        "dimension": "worldswitcher:iso",
         "x": 1234.5,
         "z": -5678.5
       }

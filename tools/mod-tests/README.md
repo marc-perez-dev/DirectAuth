@@ -73,6 +73,7 @@ Each scenario plays one account, `ModTester`, through several sessions with the 
 | `female-gender` | Female Gender | Appearance sync |
 | `dimswap` | DimSwap | One inventory per dimension (see below), in the End |
 | `custom-worlds` | Custom Worlds | The same, in a world created with `/cw` |
+| `world-switcher` | World Switcher | The same, in a world created with `/wsc` (needs `MixinWorldSwitcherLogin`: it also compares worlds at login) |
 
 The per-dimension inventory scenarios (`DimensionInventories`) follow other steps. The player leaves
 from the other dimension and comes back through the jail five times: directly, after one impostor
