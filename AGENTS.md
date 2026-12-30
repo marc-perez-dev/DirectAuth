@@ -11,7 +11,7 @@ Single source of truth for any AI coding agent working in this repo (Claude Code
 - **Mod ID:** `directauth`
 - **Main class:** `com.marcp.directauth.DirectAuth`
 - **License:** MIT
-- **Side:** server-required, client-required (declared in `neoforge.mods.toml`), but logic is server-side.
+- **Side:** server-only. Clients don't need it: it registers no network payloads and no registry content, so any client the rest of the server accepts can join, vanilla included. It can also be installed on a client, where it runs in the integrated server (singleplayer, LAN).
 
 The `Documentation-NeoForge/` and `Documentation/` directories in the repo root are **not part of this mod** — they are the upstream NeoForged docs (Docusaurus v3; 1.21.1 lives in `versioned_docs/version-1.21.1/`) and the upstream Forge docs (MkDocs, used by the `forge-1.20.1` branch), copied for reference and git-ignored. Do not treat them as production code or modify them as part of mod work.
 
