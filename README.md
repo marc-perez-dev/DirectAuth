@@ -163,7 +163,7 @@ If another mod opens a screen at first join that hides the chat:
 
 Screens that only exist on the client (for example Welcome Screen) never reach the server. They usually close with Esc; if not, raise `loginTimeout`.
 
-These mods are tested with a real client before each release: Origins, MCA Reborn, Tensura: Reincarnated, Cobblemon, Simple Voice Chat, The Aether, Welcome Screen, Starter Kit and Female Gender.
+These mods are tested with a real client before each release: Origins, MCA Reborn, Tensura: Reincarnated, Cobblemon, Simple Voice Chat, The Aether, Welcome Screen, Starter Kit, Female Gender and Dimensional Inventories.
 
 ## Compatibility
 
