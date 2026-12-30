@@ -314,7 +314,9 @@ public class ConnectionHandler {
             // contraseña (o la sesión de Minecraft) está comprometida. Se avisa al dueño en su
             // próximo login y al admin en el log.
             LoginManager.AwaitingCode awaiting = DirectAuth.getLoginManager().getAwaitingCode(player);
-            if (awaiting != null) {
+            // Con el servidor apagándose no se fue él: lo ha sacado el apagado (y a veces, según si la red
+            // ya cerró su canal, vanilla dispara este evento)
+            if (awaiting != null && player.getServer().isRunning()) {
                 if (awaiting.viaMojang()) {
                     DirectAuth.LOGGER.warn("DirectAuth: {} joined through Mojang from {} but did not pass two-step verification",
                         awaiting.username(), player.getIpAddress());
