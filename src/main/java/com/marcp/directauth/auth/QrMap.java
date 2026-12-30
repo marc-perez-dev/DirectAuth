@@ -8,6 +8,7 @@ import net.minecraft.network.protocol.game.ClientboundMapItemDataPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.MapItem;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 
@@ -47,6 +48,15 @@ public final class QrMap {
             slot, map));
         // Mientras lo mira, sin chat de jugadores que tape el mapa (MixinServerPlayerChat)
         DirectAuth.getLoginManager().startQrView(player, slot);
+    }
+
+    /**
+     * true si es el mapa del QR. En creativo, el cliente envía al servidor el objeto que mueve en
+     * su inventario: sin esto, el mapa pasaría a existir de verdad (MixinServerGamePacketListenerImpl).
+     */
+    public static boolean isQrMap(ItemStack stack) {
+        Integer mapId = MapItem.getMapId(stack);
+        return mapId != null && mapId == MAP_ID;
     }
 
     /** Devuelve al cliente lo que de verdad tiene en las ranuras de la barra rápida. */

@@ -13,12 +13,12 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.stats.Stats;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -33,8 +33,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * escondido se vuelve a escribir la posición real (MixinServerPlayerSave, solo dentro de
  * PlayerList.save), así que el autoguardado, la desconexión, un cierre inesperado, desinstalar
  * DirectAuth o volver a una versión anterior dejan su fichero con la posición real. Se olvida al
- * final de PlayerList.remove, al detenerse el servidor, al reaparecer y al autenticarse
- * (PlayerRestrictionHandler.release). ConnectionHandler la guarda en PositionManager al entrar,
+ * final de PlayerList.remove, al detenerse el servidor, al reaparecer, al cambiar de dimensión si
+ * se escondió desde otra (dimensionLeft) y al autenticarse (PlayerRestrictionHandler.release).
+ * ConnectionHandler la guarda en PositionManager al entrar,
  * como antes guardaba la posición desde la que lo llevaba al spawn, y los logins la restauran.
  * <p>
  * No se esconde a quien va a entrar solo (sesión de gracia, Mojang: ver AutoLogin), ni al dueño de
@@ -62,6 +63,9 @@ public final class HiddenPositions {
 
     private static final Map<UUID, Real> hidden = new ConcurrentHashMap<>();
 
+    // Jugadores conectados que entraron con un fichero guardado (ver hasPlayedBefore)
+    private static final Set<UUID> loadedFromFile = ConcurrentHashMap.newKeySet();
+
     // Mayor que 0 mientras PlayerList.save escribe un jugador en disco (PlayerDataStorage.save, en ese
     // hilo). Otros guardados (p. ej. /data get entity) muestran dónde está de verdad la entidad: el spawn.
     private static final ThreadLocal<int[]> savingToDisk = ThreadLocal.withInitial(() -> new int[1]);
@@ -69,9 +73,22 @@ public final class HiddenPositions {
     private HiddenPositions() {
     }
 
-    /** Un jugador que ha jugado antes (tiempo de juego), como lo cuenta ConnectionHandler. */
+    /** PlayerList.placeNewPlayer ha buscado el fichero del jugador: apunta si lo tenía. */
+    public static void onLookup(ServerPlayer player, boolean hasFile) {
+        if (hasFile) {
+            loadedFromFile.add(player.getUUID());
+        } else {
+            loadedFromFile.remove(player.getUUID());
+        }
+    }
+
+    /**
+     * true si el jugador ha jugado antes en este mundo: entró con un fichero guardado. No vale el
+     * tiempo de juego, que está en otro fichero (stats) y puede faltar (un jugador traído de otro
+     * mundo) o haberse borrado: su posición real quedaría a la vista. Hasta que sale.
+     */
     public static boolean hasPlayedBefore(ServerPlayer player) {
-        return player.getStats().getValue(Stats.CUSTOM.get(Stats.PLAY_TIME)) > 0;
+        return loadedFromFile.contains(player.getUUID());
     }
 
     /**
@@ -80,7 +97,6 @@ public final class HiddenPositions {
      */
     public static void onLoad(ServerPlayer player, Connection connection, CompoundTag playerTag) {
         if (DirectAuth.getLoginManager() == null || DirectAuth.getConfig() == null) return;
-        if (!hasPlayedBefore(player)) return;
         // El dueño de un mundo integrado nunca va a la jaula. Un invitado LAN con su nombre recibe
         // de vanilla su perfil y el jugador de level.dat (el mismo objeto que el servidor vuelve a
         // escribir si el dueño no está): no se toca; ConnectionHandler lo lleva al spawn como antes.
@@ -137,6 +153,29 @@ public final class HiddenPositions {
     }
 
     /**
+     * De qué dimensión sale un jugador que cambia a otra ({@code from}, donde está la entidad), para
+     * las demás mods. A quien se escondió lejos del Overworld nadie le anunció que venía al spawn:
+     * las mods que guardan algo por dimensión (un inventario en cada una) lo siguen teniendo en la
+     * suya, y es lo que lleva encima. Si se les dijera que sale del Overworld, guardarían esas cosas
+     * como las del Overworld y le darían otras. Así, al volver a su sitio con el login, para ellas no
+     * ha cambiado de dimensión.
+     * Desde este cambio, anunciado, ya está donde está la entidad: deja de estar escondido, y en
+     * disco se guarda dónde está de verdad (su sitio sigue en PositionManager).
+     */
+    public static ResourceKey<Level> dimensionLeft(ServerPlayer player, ResourceKey<Level> from) {
+        Real real = hidden.get(player.getUUID());
+        if (real == null || real.dimension() == Level.OVERWORLD) return from;
+        hidden.remove(player.getUUID(), real);
+        return real.dimension();
+    }
+
+    /** true si un jugador escondido lejos del Overworld va a la dimensión en la que, para las demás mods, ya está. */
+    public static boolean isReturning(ServerPlayer player, ResourceKey<Level> to) {
+        Real real = hidden.get(player.getUUID());
+        return real != null && real.dimension() != Level.OVERWORLD && real.dimension() == to;
+    }
+
+    /**
      * Principio y final de un guardado en disco del jugador (la llamada a PlayerDataStorage.save
      * dentro de PlayerList.save, MixinPlayerList): solo ahí se escribe la posición real. En 1.20.1
      * no hay MixinExtras (@WrapMethod con try/finally), así que van en dos inyecciones, justo antes
@@ -172,8 +211,15 @@ public final class HiddenPositions {
         hidden.remove(player.getUUID());
     }
 
+    /** El jugador ha salido (al final de PlayerList.remove, ya guardado). */
+    public static void onRemoved(ServerPlayer player) {
+        forget(player);
+        loadedFromFile.remove(player.getUUID());
+    }
+
     /** Al detenerse el servidor. */
     public static void clear() {
         hidden.clear();
+        loadedFromFile.clear();
     }
 }

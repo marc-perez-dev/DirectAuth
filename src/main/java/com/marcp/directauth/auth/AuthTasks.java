@@ -169,6 +169,12 @@ public final class AuthTasks {
         return result;
     }
 
+    /** El jugador con el que está conectado es ahora de otra cuenta: fuera, y sin sesión de gracia para volver. */
+    public static void kickFromTakenCharacter(ServerPlayer player) {
+        DirectAuth.getLoginManager().removePlayer(player);
+        player.connection.disconnect(Component.literal(DirectAuth.getConfig().getLang().errCharacterTaken));
+    }
+
     /**
      * Revoca el acceso actual a una cuenta: invalida sus sesiones de gracia, descarta sus datos
      * pre-cargados y expulsa a todas las conexiones con ese nombre (en cualquier combinación de

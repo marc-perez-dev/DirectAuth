@@ -51,7 +51,9 @@ public abstract class MixinPlayerList {
         Connection connection = player == this.directAuth$placingPlayer ? this.directAuth$placingConnection : null;
         this.directAuth$placingPlayer = null;
         this.directAuth$placingConnection = null;
-        if (playerTag != null && connection != null) HiddenPositions.onLoad(player, connection, playerTag);
+        if (connection == null) return;
+        HiddenPositions.onLookup(player, playerTag != null);
+        if (playerTag != null) HiddenPositions.onLoad(player, connection, playerTag);
     }
 
     /**
@@ -79,6 +81,6 @@ public abstract class MixinPlayerList {
     @Inject(method = "remove", at = @At("TAIL"))
     private void directAuth$forgetJailedState(ServerPlayer player, CallbackInfo ci) {
         JailedVehicles.forget(player);
-        HiddenPositions.forget(player);
+        HiddenPositions.onRemoved(player);
     }
 }

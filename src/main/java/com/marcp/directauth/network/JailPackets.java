@@ -17,7 +17,6 @@ import net.minecraft.network.protocol.game.ServerboundChatPacket;
 import net.minecraft.network.protocol.game.ServerboundChatSessionUpdatePacket;
 import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundClientInformationPacket;
-import net.minecraft.network.protocol.game.ServerboundCommandSuggestionPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ServerboundCustomPayloadPacket;
@@ -59,7 +58,9 @@ import java.util.function.Consumer;
  * mano, el botón central, los clics en el inventario y la ranura de creativo los cancela
  * {@code MixinServerGamePacketListenerImpl} (que resincroniza el inventario).
  * Fuera quedan, entre otros, los bloques de comandos, estructuras y puzles, la dificultad, las
- * consultas NBT, editar libros, colocar recetas y los botones de los menús.
+ * consultas NBT, editar libros, colocar recetas, los botones de los menús y las sugerencias de
+ * comandos (el servidor las calcula con los permisos de la cuenta: con un op, nombres de jugadores,
+ * entidades, coordenadas, mundos...).
  */
 public final class JailPackets {
     private static final Set<Class<?>> ALLOWED = Set.of(
@@ -70,7 +71,7 @@ public final class JailPackets {
         ServerboundCustomPayloadPacket.class,
         // Comandos (los filtra PlayerRestrictionHandler: solo /register, /login, /online); el chat
         // no se procesa (ver dropChat)
-        ServerboundChatCommandPacket.class, ServerboundChatAckPacket.class, ServerboundChatSessionUpdatePacket.class, ServerboundCommandSuggestionPacket.class,
+        ServerboundChatCommandPacket.class, ServerboundChatAckPacket.class, ServerboundChatSessionUpdatePacket.class,
         // Movimiento (el ancla lo corrige) y estado del jugador
         ServerboundMovePlayerPacket.class, ServerboundAcceptTeleportationPacket.class, ServerboundPlayerInputPacket.class,
         ServerboundPlayerCommandPacket.class, ServerboundPlayerAbilitiesPacket.class, ServerboundMoveVehiclePacket.class,

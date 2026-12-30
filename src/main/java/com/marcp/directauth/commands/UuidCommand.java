@@ -4,6 +4,7 @@ import com.marcp.directauth.DirectAuth;
 import com.marcp.directauth.auth.AuthTasks;
 import com.marcp.directauth.auth.MojangAPI;
 import com.marcp.directauth.config.LangConfig;
+import com.marcp.directauth.data.AccessLists;
 import com.marcp.directauth.data.DatabaseManager.UuidChange;
 import com.marcp.directauth.data.PlayerFiles;
 import com.marcp.directauth.data.UserData;
@@ -20,8 +21,10 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -31,6 +34,7 @@ import java.util.regex.Pattern;
  * juega una cuenta (su {@code playerUUID}). Sirve cuando los datos del jugador están bajo otra UUID
  * (un mundo de un jugador subido al servidor, un servidor que estaba en online-mode, un cambio de
  * nombre...). No mueve ningún fichero: la próxima entrada carga el jugador guardado bajo la UUID nueva.
+ * Sí van con la cuenta sus entradas en la lista blanca, los operadores y los baneos ({@link AccessLists}).
  */
 public final class UuidCommand {
     private UuidCommand() {}
@@ -232,7 +236,24 @@ public final class UuidCommand {
             }
             AuthTasks.revokeAccountAccess(server, username, keep, lang.msgAdminUuidKick);
 
-            source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdminUuidSet, username, uuid)), true);
+            // Quien haya entrado con ese jugador desde la comprobación de arriba: ya no es suyo
+            for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) {
+                if (player.getStringUUID().equalsIgnoreCase(uuid) && !player.getGameProfile().getName().equalsIgnoreCase(username)) {
+                    AuthTasks.kickFromTakenCharacter(player);
+                }
+            }
+
+            // La lista blanca, los operadores y los baneos de vanilla van por UUID: que sigan a la cuenta
+            AccessLists.Changed lists = AccessLists.move(server, username, previous, UUID.fromString(uuid));
+
+            source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdminUuidChanged, username, uuid)), true);
+            if (lists.any()) {
+                List<String> moved = new ArrayList<>();
+                if (lists.whitelist()) moved.add(lang.txtUuidWhitelist);
+                if (lists.operator()) moved.add(lang.txtUuidOperator);
+                if (lists.ban()) moved.add(lang.txtUuidBan);
+                source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdminUuidLists, String.join(", ", moved))), true);
+            }
             if (PlayerFiles.lastSaved(server, uuid) == null) {
                 String back = previous != null ? previous : offlineUUID(username) + " " + lang.msgUuidCaseNote;
                 source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdminUuidNoData, uuid, username, back)), false);

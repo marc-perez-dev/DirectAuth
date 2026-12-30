@@ -10,6 +10,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.common.util.FakePlayer;
@@ -17,13 +18,16 @@ import net.minecraftforge.event.CommandEvent;
 import net.minecraftforge.event.ServerChatEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityMountEvent;
+import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.entity.living.LivingHealEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.event.entity.living.MobEffectEvent;
 import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.EntityItemPickupEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.entity.player.PlayerXpEvent;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.eventbus.api.Event;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 import java.util.List;
@@ -132,6 +136,9 @@ public class PlayerRestrictionHandler {
                 id -> new Anchor(player.level().dimension(), player.position()));
 
             player.setDeltaMovement(Vec3.ZERO);
+            // Volver al ancla no la pone a cero: con un hueco bajo el spawn, cada caída se sumaría y
+            // lo mataría al tocar el suelo fuera de la jaula. La que traía está en su StoredLocation.
+            player.resetFallDistance();
 
             Vec3 pos = anchor.position();
             if (player.level().dimension() != anchor.dimension()) {
@@ -206,11 +213,33 @@ public class PlayerRestrictionHandler {
     public void onAttackEntity(AttackEntityEvent event) {
         if (isNotAuth(event.getEntity())) event.setCanceled(true);
     }
+    /**
+     * Un golpe se rechaza entero, antes de que el yunque gaste el casco o el escudo: Player.hurt
+     * devuelve false, así que el atacante tampoco le deja fuego ni efectos (ni retroceso). Forge
+     * 1.20.1 no tiene EntityInvulnerabilityCheckEvent; este evento llega al principio de Player.hurt.
+     */
+    @SubscribeEvent
+    public void onHit(LivingAttackEvent event) {
+        if (isNotAuth(event.getEntity())) event.setCanceled(true);
+    }
     @SubscribeEvent
     public void onDamage(LivingHurtEvent event) {
+        // Respaldo, por si otra mod hace daño sin pasar por el evento de arriba.
         // LivingHurtEvent y no LivingDamageEvent: en 1.20.1 este último llega cuando ya se han
         // gastado los corazones de absorción (LivingDamageEvent.Pre de NeoForge llega antes)
         if (isNotAuth(event.getEntity())) event.setAmount(0);
+    }
+    /**
+     * Los efectos dañinos que llegan sin golpe (pociones arrojadizas, nubes) tampoco se le quedan.
+     * Los que ya tenía no pasan por aquí: se cargan con el jugador.
+     */
+    @SubscribeEvent
+    public void onHarmfulEffect(MobEffectEvent.Applicable event) {
+        if (event.getEffectInstance() != null
+                && event.getEffectInstance().getEffect().getCategory() == MobEffectCategory.HARMFUL
+                && isNotAuth(event.getEntity())) {
+            event.setResult(Event.Result.DENY);
+        }
     }
     @SubscribeEvent
     public void onChat(ServerChatEvent event) {

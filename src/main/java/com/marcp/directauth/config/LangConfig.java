@@ -26,6 +26,7 @@ public class LangConfig {
     public String msgPremiumEnableHint = "§7Do you have a paid Minecraft account? Use §b/online§7 to enable auto-login.";
     public String errRegistrationCooldown = "§cPlease wait a moment before registering.";
     public String errIpLimitReached = "§cRegistration limit reached for this IP address.";
+    public String errCharacterTaken = "§cThis character now belongs to another account.\n§eIf it is yours, ask an administrator.";
     
     // --- Login Messages ---
     public String errNotRegistered = "§cYou do not have an account. Use §e/register <password>";
@@ -101,7 +102,11 @@ public class LangConfig {
     public String msgUuidData = "§aplayer saved on %s";
     public String msgUuidNoData = "§8no player saved";
     public String msgUuidHint = "§7The offline UUID depends on the exact case of the name you type. To change the UUID the account plays with: §6/directauth uuid %s <offline|mojang|<uuid>>";
-    public String msgAdminUuidSet = "§a✓ %s now plays with UUID %s. Nothing was moved: their next join loads the player saved under it.";
+    public String msgAdminUuidChanged = "§a✓ %s now plays with UUID %s. Their next join loads the player saved under it (no player data was moved).";
+    public String msgAdminUuidLists = "§7Now under the new UUID: %s.";
+    public String txtUuidWhitelist = "whitelist entry";
+    public String txtUuidOperator = "operator entry";
+    public String txtUuidBan = "ban (the old UUID stays banned too)";
     public String msgAdminUuidUnchanged = "§e%s already plays with UUID %s.";
     public String msgAdminUuidNoData = "§eThere is no player saved under %s: %s will start as a new player. Their previous player is still saved under %s; set that UUID again to go back.";
     public String errAdminUuidInUse = "§cUUID %s is already used by the account %s.";
@@ -145,7 +150,9 @@ public class LangConfig {
     public String msgConfirmCodeRequest = "§e⚠️ Confirmation Required!\n§7You are about to perform a sensitive action.\n§7Type §6/directauth confirm <code>§7 with the code from your authenticator app to proceed.";
     public String msgTwoFactorSetupRaceKick = "§eTwo-step verification was just turned on for this account from another connection.\n§ePlease rejoin and log in.";
     public String txtTwoFactorMapName ="Two-step verification";
-    public String txtTwoFactorKeyHover = "Can't scan it? Click to copy the key and add it by hand in the app";
+    // Subrayado y entre corchetes, para que se vea que hay algo al pasar el ratón. Una línea corta
+    public String btnTwoFactorCopyKey = "[Can't scan? Click to copy the key, hover to see it]";
+    public String txtTwoFactorCopyKeyHover = "Click to copy the key, then add it by hand in your app";
     public String errAdminUsage2fa = "§cUsage: /directauth 2fa <user> [off]";
     public String msgAdmin2faOn = "§a%s has two-step verification enabled. To turn it off: §6/directauth 2fa %s off";
     public String msgAdmin2faOff = "§7%s does not have two-step verification.";
@@ -220,6 +227,7 @@ public class LangConfig {
             msgPremiumEnableHint = "§7¿Tienes una cuenta de Minecraft premium? Usa §b/online§7 para activar el auto-login.";
             errRegistrationCooldown = "§cPor favor, espera un momento antes de registrarte.";
             errIpLimitReached = "§cSe ha alcanzado el límite de registros para esta dirección IP.";
+            errCharacterTaken = "§cEste personaje pertenece ahora a otra cuenta.\n§eSi es tuyo, habla con un administrador.";
 
             // --- Login Messages ---
             errNotRegistered = "§cNo tienes una cuenta. Usa §e/register <contraseña>";
@@ -288,7 +296,11 @@ public class LangConfig {
             msgUuidData = "§ajugador guardado el %s";
             msgUuidNoData = "§8ningún jugador guardado";
             msgUuidHint = "§7La UUID offline depende de las mayúsculas exactas del nombre que escribas. Para cambiar la UUID con la que juega la cuenta: §6/directauth uuid %s <offline|mojang|<uuid>>";
-            msgAdminUuidSet = "§a✓ %s juega ahora con la UUID %s. No se ha movido nada: la próxima vez que entre cargará el jugador guardado con ella.";
+            msgAdminUuidChanged = "§a✓ %s juega ahora con la UUID %s. La próxima vez que entre cargará el jugador guardado con ella (no se han movido datos de jugador).";
+            msgAdminUuidLists = "§7Ahora con la UUID nueva: %s.";
+            txtUuidWhitelist = "entrada en la lista blanca";
+            txtUuidOperator = "entrada de operador";
+            txtUuidBan = "baneo (la UUID anterior también sigue baneada)";
             msgAdminUuidUnchanged = "§e%s ya juega con la UUID %s.";
             msgAdminUuidNoData = "§eNo hay ningún jugador guardado con %s: %s empezará como un jugador nuevo. Su jugador anterior sigue guardado con %s; vuelve a ponerle esa UUID para deshacerlo.";
             errAdminUuidInUse = "§cLa UUID %s ya la usa la cuenta %s.";
@@ -331,7 +343,8 @@ public class LangConfig {
             msgConfirmCodeRequest = "§e⚠️ ¡Confirmación Requerida!\n§7Estás a punto de realizar una acción delicada.\n§7Escribe §6/directauth confirm <código>§7 con el código de tu app de autenticación para proceder.";
             msgTwoFactorSetupRaceKick = "§eSe acaba de activar la verificación en dos pasos de esta cuenta desde otra conexión.\n§eVuelve a entrar e inicia sesión.";
             txtTwoFactorMapName ="Verificación en dos pasos";
-            txtTwoFactorKeyHover = "¿No puedes escanearlo? Haz clic para copiar la clave y añádela a mano en la app";
+            btnTwoFactorCopyKey = "[Copiar la clave (pasa el ratón por aquí para verla)]";
+            txtTwoFactorCopyKeyHover = "Haz clic para copiar la clave y añádela a mano en tu app";
             errAdminUsage2fa = "§cUso: /directauth 2fa <usuario> [off]";
             msgAdmin2faOn = "§a%s tiene la verificación en dos pasos activada. Para desactivarla: §6/directauth 2fa %s off";
             msgAdmin2faOff = "§7%s no tiene la verificación en dos pasos.";

@@ -20,7 +20,11 @@
     "MixinServerPlayerOpenMenu",
     "MixinPlayerList",
     "MixinServerPlayerSave",
+    "MixinServerPlayerChangedDimension",
+    "MixinForgeHooksTravel",
     "MixinServerPlayerChat",
+    "MixinServerPlayerAdminFeedback",
+    "StoredUserEntryAccessor",
     "MixinNetworkHooksOpenScreen",
     "MixinSimpleChannel",
     "MixinPixelmonSimpleChannel"

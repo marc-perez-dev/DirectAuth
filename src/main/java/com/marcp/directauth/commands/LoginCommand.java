@@ -10,24 +10,13 @@ import com.marcp.directauth.auth.LoginManager.PasswordCheck;
 import com.marcp.directauth.config.LangConfig;
 import com.marcp.directauth.data.UserData;
 import com.marcp.directauth.events.PlayerRestrictionHandler;
-import com.marcp.directauth.mixin.ServerPlayerAccessor;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
-import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.tags.BlockTags;
-import net.minecraft.util.Mth;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.Vec3;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 
@@ -181,55 +170,25 @@ public class LoginCommand {
         });
     }
 
+    /**
+     * El paso final de todas las entradas (/login, /register, el código, Mojang, sesión de gracia y
+     * el dueño de una partida local): autentica al jugador, lo lleva a su sitio y levanta la jaula.
+     * Su sitio es la posición que se le guardó o, solo si reapareció en la jaula, su punto de
+     * reaparición. A quien no tiene ninguna guardada (nunca había jugado) no se le mueve: está en el
+     * spawn, o donde lo haya puesto otra mod en su primera entrada.
+     */
+    public static void enterGame(ServerPlayer player) {
+        // Antes que nada: el punto de reaparición solo se busca para un jugador autenticado
+        DirectAuth.getLoginManager().setAuthenticated(player, true);
+        DirectAuth.getPositionManager().restorePosition(player);
+        PlayerRestrictionHandler.release(player);
+    }
+
     private static void finishLogin(ServerPlayer player, String username, boolean hasTwoFactor, Long missedAt, boolean viaMojang) {
         LoginManager loginManager = DirectAuth.getLoginManager();
         LangConfig lang = DirectAuth.getConfig().getLang();
         loginManager.recordLoginResult(player, true);
-        loginManager.setAuthenticated(player, true);
-
-        // [CAMBIO CLAVE] Lógica de Retorno Inteligente
-        boolean restored = DirectAuth.getPositionManager().restorePosition(player);
-        
-        if (!restored) {
-            // Caso: Entró muerto o es nuevo -> Enviar a su punto de reaparición con las reglas de
-            // vanilla (que ya aplican al estar autenticado): el nexo necesita carga y la gasta, y
-            // una cama/nexo que ya no existe manda al spawn del mundo.
-            // (Misma búsqueda que PlayerList.respawn en 1.20.1.)
-            BlockPos respawnPos = player.getRespawnPosition();
-            float respawnAngle = player.getRespawnAngle();
-            ServerLevel respawnLevel = player.getServer().getLevel(player.getRespawnDimension());
-            Optional<Vec3> respawn = respawnLevel != null && respawnPos != null
-                ? Player.findRespawnPositionAndUseSpawnBlock(respawnLevel, respawnPos, respawnAngle, player.isRespawnForced(), false)
-                : Optional.empty();
-            if (respawn.isPresent()) {
-                Vec3 pos = respawn.get();
-                BlockState block = respawnLevel.getBlockState(respawnPos);
-                float yRot = respawnAngle;
-                if (block.is(BlockTags.BEDS) || block.is(Blocks.RESPAWN_ANCHOR)) {
-                    // Mirando hacia la cama / nexo, como vanilla
-                    Vec3 towards = Vec3.atBottomCenterOf(respawnPos).subtract(pos).normalize();
-                    yRot = (float) Mth.wrapDegrees(Mth.atan2(towards.z, towards.x) * (180F / Math.PI) - 90.0D);
-                }
-                player.teleportTo(respawnLevel, pos.x, pos.y, pos.z, yRot, 0.0F);
-            } else {
-                if (respawnLevel != null && respawnPos != null) {
-                    player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.NO_RESPAWN_BLOCK_AVAILABLE, 0.0F));
-                }
-                // Spawn del mundo con la colocación de vanilla (radio de spawn, sin colisiones).
-                // fudgeSpawnLocation solo mueve la entidad: primero se pasa al Overworld y al
-                // final se teletransporta para sincronizar al cliente.
-                ServerLevel overworld = player.getServer().overworld();
-                if (player.level() != overworld) {
-                    BlockPos spawnPos = overworld.getSharedSpawnPos();
-                    player.teleportTo(overworld, spawnPos.getX() + 0.5, spawnPos.getY(), spawnPos.getZ() + 0.5, 0, 0);
-                }
-                ((ServerPlayerAccessor) player).callFudgeSpawnLocation(overworld);
-                player.teleportTo(overworld, player.getX(), player.getY(), player.getZ(), 0, 0);
-            }
-        }
-
-        // Liberar ancla de restricción y resincronizar efectos
-        PlayerRestrictionHandler.release(player);
+        enterGame(player);
 
         player.sendSystemMessage(Component.literal(viaMojang ? lang.msgAutoLogin : lang.msgAuthenticated));
 
