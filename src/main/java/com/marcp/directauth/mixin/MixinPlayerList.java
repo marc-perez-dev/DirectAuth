@@ -42,6 +42,7 @@ public abstract class MixinPlayerList {
                                                           Operation<Optional<CompoundTag>> original,
                                                           @Local(argsOnly = true) Connection connection) {
         Optional<CompoundTag> tag = original.call(playerList, player);
+        HiddenPositions.onLookup(player, tag.isPresent());
         tag.ifPresent(playerTag -> HiddenPositions.onLoad(player, connection, playerTag));
         return tag;
     }
@@ -56,6 +57,6 @@ public abstract class MixinPlayerList {
     @Inject(method = "remove", at = @At("TAIL"))
     private void directAuth$forgetJailedState(ServerPlayer player, CallbackInfo ci) {
         JailedVehicles.forget(player);
-        HiddenPositions.forget(player);
+        HiddenPositions.onRemoved(player);
     }
 }

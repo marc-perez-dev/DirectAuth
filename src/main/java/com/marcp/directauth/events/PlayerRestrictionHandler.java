@@ -10,6 +10,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -17,9 +18,11 @@ import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.common.util.TriState;
 import net.neoforged.neoforge.event.CommandEvent;
 import net.neoforged.neoforge.event.ServerChatEvent;
+import net.neoforged.neoforge.event.entity.EntityInvulnerabilityCheckEvent;
 import net.neoforged.neoforge.event.entity.EntityMountEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDamageEvent;
 import net.neoforged.neoforge.event.entity.living.LivingHealEvent;
+import net.neoforged.neoforge.event.entity.living.MobEffectEvent;
 import net.neoforged.neoforge.event.entity.player.AttackEntityEvent;
 import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
@@ -113,6 +116,10 @@ public class PlayerRestrictionHandler {
                     id -> new Anchor(player.level().dimension(), player.position()));
 
                 player.setDeltaMovement(Vec3.ZERO);
+                // Volver al ancla no la pone a cero: con un hueco bajo el spawn, cada caída se
+                // sumaría y lo mataría al tocar el suelo fuera de la jaula. La que traía está en su
+                // StoredLocation.
+                player.resetFallDistance();
 
                 Vec3 pos = anchor.position();
                 if (player.level().dimension() != anchor.dimension()) {
@@ -219,9 +226,30 @@ public class PlayerRestrictionHandler {
     public void onAttackEntity(AttackEntityEvent event) {
         if (isNotAuth(event.getEntity())) event.setCanceled(true);
     }
+    /**
+     * Un golpe se rechaza entero, antes de que la armadura pierda durabilidad: LivingEntity.hurt
+     * devuelve false, así que el atacante tampoco le deja fuego ni efectos (ni retroceso).
+     */
+    @SubscribeEvent
+    public void onHit(EntityInvulnerabilityCheckEvent event) {
+        if (isNotAuth(event.getEntity())) event.setInvulnerable(true);
+    }
     @SubscribeEvent
     public void onDamage(LivingDamageEvent.Pre event) {
+        // Respaldo, por si otra mod hace daño sin pasar por la comprobación de arriba
         if (isNotAuth(event.getEntity())) event.setNewDamage(0);
+    }
+    /**
+     * Los efectos dañinos que llegan sin golpe (pociones arrojadizas, nubes) tampoco se le quedan.
+     * Los que ya tenía no pasan por aquí: se cargan con el jugador.
+     */
+    @SubscribeEvent
+    public void onHarmfulEffect(MobEffectEvent.Applicable event) {
+        if (event.getEffectInstance() != null
+                && event.getEffectInstance().getEffect().value().getCategory() == MobEffectCategory.HARMFUL
+                && isNotAuth(event.getEntity())) {
+            event.setResult(MobEffectEvent.Applicable.Result.DO_NOT_APPLY);
+        }
     }
     @SubscribeEvent
     public void onChat(ServerChatEvent event) {

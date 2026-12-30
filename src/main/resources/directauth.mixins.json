@@ -15,8 +15,11 @@
     "MixinServerPlayerOpenMenu",
     "MixinPlayerList",
     "MixinServerPlayerSave",
+    "MixinServerPlayerChangeDimension",
     "MixinServerPlayerChat",
-    "ServerGamePacketListenerAccessor"
+    "MixinCommandSourceStack",
+    "ServerGamePacketListenerAccessor",
+    "StoredUserEntryAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

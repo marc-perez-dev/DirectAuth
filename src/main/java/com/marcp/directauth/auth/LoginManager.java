@@ -52,6 +52,9 @@ public class LoginManager {
     // Sesiones en periodo de gracia
     private final Map<UUID, GraceSession> graceSessions = new ConcurrentHashMap<>();
 
+    // IP de la conexión que está echando a cada jugador por entrar con su misma UUID
+    private final Map<UUID, String> duplicateLogins = new ConcurrentHashMap<>();
+
     // Verificación en dos pasos (por conexión):
     // - contraseña (o Mojang) correcta, falta el código de la app (siguen en la jaula);
     private final Map<UUID, AwaitingCode> awaitingCode = new ConcurrentHashMap<>();
@@ -189,6 +192,20 @@ public class LoginManager {
         setupSecrets.remove(player.getUUID());
         requiredSetups.remove(player.getUUID());
         qrViews.remove(player.getUUID());
+        duplicateLogins.remove(player.getUUID());
+    }
+
+    /**
+     * Un login desde {@code newcomerIp} va a echar a quien esté conectado con esta UUID (vanilla:
+     * PlayerList.disconnectAllPlayersWithProfile). Lo mira {@link #pauseSession} al salir ese jugador.
+     */
+    public void duplicateLoginStarted(UUID uuid, String newcomerIp) {
+        duplicateLogins.put(uuid, newcomerIp);
+    }
+
+    /** No había nadie a quien echar. */
+    public void duplicateLoginCancelled(UUID uuid) {
+        duplicateLogins.remove(uuid);
     }
 
     // --- Verificación en dos pasos ---
@@ -284,6 +301,8 @@ public class LoginManager {
      * Guarda la IP y la hora de expiración en RAM.
      */
     public void pauseSession(ServerPlayer player) {
+        String newcomerIp = duplicateLogins.get(player.getUUID());
+
         // 1. Limpiamos el estado de la conexión (incluye quitarlo de autenticados)
         removePlayer(player);
 
@@ -293,6 +312,13 @@ public class LoginManager {
 
         long expiryTime = System.currentTimeMillis() + (durationSeconds * 1000);
         String ip = player.getIpAddress(); // NeoForge suele dar la IP sin puerto aquí
+
+        // Sin IP conocida, la sesión valdría para cualquier otra conexión sin IP conocida
+        if (AutoLogin.UNKNOWN_IP.equals(ip)) return;
+        // Lo echa otra conexión con su nombre desde su misma IP (otro equipo de la casa, del
+        // colegio...): recuperaría la sesión en ese mismo instante, sin contraseña. Desde otra IP
+        // no podría, y el dueño conserva la suya para volver.
+        if (ip.equals(newcomerIp)) return;
 
         // 3. Guardamos en el "Limbo"
         graceSessions.put(player.getUUID(), new GraceSession(accountKey(player), ip, expiryTime));
@@ -485,6 +511,29 @@ public class LoginManager {
 
         // Si es el marcador de "no existe", devolvemos null real
         return entry == null || entry.data() == NULL_MARKER ? null : entry.data();
+    }
+
+    /**
+     * La cuenta acaba de perder la verificación en dos pasos: a una conexión que aún está entrando
+     * no se le pide el código del secreto que se leyó antes. No se descarta la copia: un login de
+     * Mojang a medias ya no la volvería a leer y se quedaría sin la UUID de la cuenta. Hilo del servidor.
+     */
+    public void preLoadedLostTwoFactor(String username) {
+        UserData data = peekPreLoadedData(username);
+        if (data == null) return;
+        data.setTotpSecret(null);
+        data.setTotpTrustedIp(null);
+        data.setTotpTrustedUntil(null);
+        data.setTotpMissedAt(null);
+    }
+
+    /**
+     * Alguien acaba de irse sin pasar el código: el dueño puede estar entrando ahora mismo (es lo
+     * que echa al intruso) con la copia que se leyó antes, y también tiene que ver el aviso. Hilo del servidor.
+     */
+    public void preLoadedTwoFactorMissed(String username, long missedAt) {
+        UserData data = peekPreLoadedData(username);
+        if (data != null && data.hasTwoFactor()) data.setTotpMissedAt(missedAt);
     }
 
     public boolean isPreLoaded(String username) {

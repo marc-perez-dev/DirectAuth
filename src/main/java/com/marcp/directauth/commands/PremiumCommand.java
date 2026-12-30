@@ -6,6 +6,7 @@ import com.marcp.directauth.auth.ConfirmationManager;
 import com.marcp.directauth.auth.MojangAPI;
 import com.marcp.directauth.config.LangConfig;
 import com.marcp.directauth.data.PlayerFiles;
+import com.marcp.directauth.data.UserData;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -26,15 +27,16 @@ import java.util.function.Consumer;
 
 public class PremiumCommand {
 
-    private enum Status { NOT_FOUND, ALREADY_PREMIUM, NEEDS_CONFIRMATION, WRONG_PASSWORD, MOJANG_UNAVAILABLE, NO_MOJANG_ACCOUNT, ENABLED, CHOOSE_PLAYER }
+    private enum Status { NOT_FOUND, ALREADY_PREMIUM, NEEDS_CONFIRMATION, WRONG_PASSWORD, MOJANG_UNAVAILABLE, NO_MOJANG_ACCOUNT, VERIFIED }
 
     /**
-     * Con {@link Status#CHOOSE_PLAYER}: la UUID de Mojang, la que la cuenta usa ahora y cuándo se
-     * guardó el jugador de la de Mojang.
+     * Con {@link Status#VERIFIED} (contraseña correcta y hay cuenta de Mojang con ese nombre): la
+     * cuenta, la UUID de Mojang, la que la cuenta usa ahora y, si la de Mojang ya tiene un jugador
+     * en este mundo, cuándo se guardó (si no, null).
      */
-    private record Result(Status status, String onlineUUID, String currentUUID, Instant mojangSaved) {
+    private record Result(Status status, UserData user, String onlineUUID, String currentUUID, Instant mojangSaved) {
         static CompletableFuture<Result> of(Status status) {
-            return CompletableFuture.completedFuture(new Result(status, null, null, null));
+            return CompletableFuture.completedFuture(new Result(status, null, null, null, null));
         }
     }
 
@@ -78,25 +80,19 @@ public class PremiumCommand {
                 return MojangAPI.getOnlineUUID(username).handle((uuid, error) -> {
                     if (error != null) {
                         DirectAuth.LOGGER.warn("DirectAuth: Error querying Mojang API for {}: {}", username, error.getMessage());
-                        return Result.of(Status.MOJANG_UNAVAILABLE);
+                        return new Result(Status.MOJANG_UNAVAILABLE, null, null, null, null);
                     }
                     String onlineUUID = MojangAPI.formatUUID(uuid);
-                    if (onlineUUID == null) return Result.of(Status.NO_MOJANG_ACCOUNT);
+                    if (onlineUUID == null) return new Result(Status.NO_MOJANG_ACCOUNT, null, null, null, null);
                     // La cuenta seguirá jugando con la UUID con la que juega (ver UserData)...
                     String playerUUID = user.getAccountUUID() != null ? user.getAccountUUID() : currentUUID;
                     // ...salvo que su cuenta de Minecraft ya tenga un jugador en este mundo (un mundo
                     // de un jugador subido al servidor, un servidor que estuvo en online-mode): que
                     // elija. /online no demuestra que sea el dueño de esa cuenta, así que ese jugador
                     // solo se le da cuando Mojang lo confirme al entrar (pendingPlayerUUID).
-                    if (!playerUUID.equalsIgnoreCase(onlineUUID)) {
-                        Instant mojangSaved = PlayerFiles.lastSaved(playerData, onlineUUID);
-                        if (mojangSaved != null) {
-                            return CompletableFuture.completedFuture(new Result(Status.CHOOSE_PLAYER, onlineUUID, playerUUID, mojangSaved));
-                        }
-                    }
-                    return DirectAuth.getDatabase().setOnlineModeAsync(username, true, onlineUUID, playerUUID)
-                        .thenApply(updated -> new Result(updated ? Status.ENABLED : Status.NOT_FOUND, null, null, null));
-                }).thenCompose(status -> status);
+                    Instant mojangSaved = playerUUID.equalsIgnoreCase(onlineUUID) ? null : PlayerFiles.lastSaved(playerData, onlineUUID);
+                    return new Result(Status.VERIFIED, user, onlineUUID, playerUUID, mojangSaved);
+                });
             });
         });
 
@@ -119,10 +115,25 @@ public class PremiumCommand {
                 player.sendSystemMessage(Component.literal(lang.errMojangNotFound));
                 player.sendSystemMessage(Component.literal(lang.msgMojangHint));
             }
-            // Sigue jugando: no cambia nada hasta su próxima entrada, ya con Mojang
-            case ENABLED -> player.sendSystemMessage(Component.literal(lang.msgPremiumEnabled));
-            case CHOOSE_PLAYER -> askWhichPlayer(player, result);
+            case VERIFIED -> {
+                // Con verificación en dos pasos, también el código: con el Modo Online la cuenta deja
+                // de entrar con la contraseña, y pasa a ser de quien tenga la cuenta de Minecraft
+                UserData user = result.user();
+                if (user.hasTwoFactor()) {
+                    ConfirmationManager.requestCodeConfirmation(player, user.getUsername(), user.getTotpSecret(), p -> proceed(p, result));
+                } else {
+                    proceed(player, result);
+                }
+            }
         }
+    }
+
+    private static void proceed(ServerPlayer player, Result result) {
+        if (result.mojangSaved() != null) {
+            askWhichPlayer(player, result);
+            return;
+        }
+        enable(player, null, result.onlineUUID(), result.currentUUID(), null);
     }
 
     /** Pregunta con qué jugador seguirá la cuenta; el Modo Online se activa al elegir. */
@@ -147,9 +158,14 @@ public class PremiumCommand {
             .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(command))));
     }
 
+    /**
+     * Activa el Modo Online si la cuenta sigue sin él: desde la comprobación han podido pasar 30 s
+     * (el código o la elección) y otra conexión o un admin pudo cambiarla.
+     * @param options las de la elección del jugador, o null si no la hubo.
+     */
     private static void enable(ServerPlayer player, Map<String, Consumer<ServerPlayer>> options, String onlineUUID, String playerUUID, String pendingUUID) {
         if (!AuthTasks.begin(player)) {
-            ConfirmationManager.requestChoice(player, options); // Que pueda volver a elegir
+            if (options != null) ConfirmationManager.requestChoice(player, options); // Que pueda volver a elegir
             return;
         }
         String username = player.getGameProfile().getName();
@@ -161,6 +177,7 @@ public class PremiumCommand {
                 case IN_USE -> current.sendSystemMessage(Component.literal(LangConfig.format(lang.errOnlineUuidInUse, change.usedBy())));
                 case UPDATED -> {
                     if (pendingUUID == null) {
+                        // Sigue jugando: no cambia nada hasta su próxima entrada, ya con Mojang
                         current.sendSystemMessage(Component.literal(lang.msgPremiumEnabled));
                         return;
                     }

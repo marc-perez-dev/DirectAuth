@@ -104,10 +104,6 @@ public class PositionManager {
         }
     }
     
-    public void savePosition(ServerPlayer player) {
-        savePosition(player, StoredLocation.fromPlayer(player));
-    }
-
     /** Guarda esta posición del jugador (p. ej. la real de un jugador escondido en el spawn). */
     public void savePosition(ServerPlayer player, StoredLocation location) {
         // Solo guardamos si no tenemos ya una posición (para no sobrescribir la original con el spawn)
@@ -117,14 +113,21 @@ public class PositionManager {
         }
     }
     
-    public boolean restorePosition(ServerPlayer player) {
+    /**
+     * El jugador ha reaparecido en la jaula: la posición que hubiera (de antes de morir) ya no vale,
+     * y al identificarse, ahora o tras volver a entrar, irá a su punto de reaparición.
+     */
+    public void saveRespawnedInJail(ServerPlayer player) {
+        positions.put(player.getUUID(), StoredLocation.respawnedInJail(player));
+        saveDatabase();
+    }
+
+    /** Lleva al jugador a su sitio, si se le guardó uno; si no (nunca había jugado), se queda donde está. */
+    public void restorePosition(ServerPlayer player) {
         StoredLocation loc = positions.remove(player.getUUID());
-        if (loc != null) {
-            loc.teleportPlayer(player);
-            saveDatabase();
-            return true;
-        }
-        return false;
+        if (loc == null) return;
+        loc.restore(player);
+        saveDatabase();
     }
     
     public boolean hasPosition(UUID uuid) {

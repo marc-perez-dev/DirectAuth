@@ -3,6 +3,7 @@ package com.marcp.directauth.commands;
 import com.marcp.directauth.DirectAuth;
 import com.marcp.directauth.auth.AuthTasks;
 import com.marcp.directauth.auth.ConfirmationManager;
+import com.marcp.directauth.auth.LoginManager;
 import com.marcp.directauth.auth.MojangAPI;
 import com.marcp.directauth.config.LangConfig;
 import com.marcp.directauth.data.UserData;
@@ -326,10 +327,17 @@ public class DirectAuthCommand {
                 return;
             }
             TwoFactorCommand.accountLostTwoFactor(source.getServer(), username);
+            LoginManager loginManager = DirectAuth.getLoginManager();
             for (ServerPlayer player : AuthTasks.playersOfAccount(source.getServer(), username)) {
-                // Uno que esperaba el código ya no tiene que darlo: que vuelva a hacer /login
-                DirectAuth.getLoginManager().clearAwaitingCode(player);
+                LoginManager.AwaitingCode awaiting = loginManager.getAwaitingCode(player);
+                loginManager.clearAwaitingCode(player);
                 player.sendSystemMessage(Component.literal(lang.msgTwoFactorDisabledByAdmin));
+                // Uno que esperaba el código ya no tiene que darlo. Si lo identificó su contraseña,
+                // que vuelva a hacer /login; si fue Mojang (Modo Online), no tiene nada más que
+                // escribir: termina su login aquí
+                if (awaiting != null && awaiting.viaMojang()) {
+                    LoginCommand.completeLogin(player, awaiting.username(), false, null, true);
+                }
             }
             source.sendSuccess(() -> Component.literal(LangConfig.format(lang.msgAdmin2faDisabled, username)), true);
         });

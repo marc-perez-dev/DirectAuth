@@ -23,6 +23,9 @@ import java.util.function.BooleanSupplier;
 public final class AutoLogin {
     private AutoLogin() {}
 
+    /** Lo que da {@link ServerPlayer#getIpAddress()} si la conexión no tiene una dirección de red. */
+    public static final String UNKNOWN_IP = "<unknown>";
+
     /** Cómo termina la entrada de una cuenta registrada si nadie escribe nada. */
     public enum Kind {
         /** Se queda en la jaula hasta /login (o /register si no hay cuenta). */
@@ -53,7 +56,7 @@ public final class AutoLogin {
     public static String ipAddress(Connection connection) {
         return connection.getRemoteAddress() instanceof InetSocketAddress address
             ? InetAddresses.toAddrString(address.getAddress())
-            : "<unknown>";
+            : UNKNOWN_IP;
     }
 
     /** La UUID de Mojang que confirmó el login de esta conexión, o null (ver MojangVerifiedConnection). */

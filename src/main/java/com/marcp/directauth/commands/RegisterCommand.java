@@ -7,7 +7,6 @@ import com.marcp.directauth.DirectAuth;
 import com.marcp.directauth.auth.AuthTasks;
 import com.marcp.directauth.config.LangConfig;
 import com.marcp.directauth.data.DatabaseManager.RegistrationResult;
-import com.marcp.directauth.events.PlayerRestrictionHandler;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
@@ -69,12 +68,15 @@ public class RegisterCommand {
         // Comprobación previa para no gastar un hash en registros que se van a rechazar, y
         // comprobación definitiva junto al INSERT (atómica en el hilo de la DB).
         int maxAccountsPerIP = DirectAuth.getConfig().maxAccountsPerIP;
+        // Un admin pudo darle este jugador a otra cuenta mientras él ya estaba en la jaula. En un
+        // servidor en online-mode, su UUID es la de su cuenta de Minecraft: no se comprueba.
+        String offlineUUID = player.getServer().usesAuthentication() ? null : player.getStringUUID();
         CompletableFuture<RegistrationResult> result = DirectAuth.getDatabase()
-            .checkRegistrationAsync(username, playerIp, maxAccountsPerIP)
+            .checkRegistrationAsync(username, offlineUUID, playerIp, maxAccountsPerIP)
             .thenCompose(check -> check != RegistrationResult.OK
                 ? CompletableFuture.completedFuture(check)
                 : DirectAuth.getLoginManager().hashPasswordAsync(password)
-                    .thenCompose(hash -> DirectAuth.getDatabase().registerUserAsync(username, hash, playerIp, maxAccountsPerIP)));
+                    .thenCompose(hash -> DirectAuth.getDatabase().registerUserAsync(username, offlineUUID, hash, playerIp, maxAccountsPerIP)));
 
         AuthTasks.finish(player, result, RegisterCommand::onResult);
         return 1;
@@ -86,6 +88,8 @@ public class RegisterCommand {
                 player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().errAlreadyRegistered));
             case IP_LIMIT_REACHED ->
                 player.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().errIpLimitReached));
+            case CHARACTER_TAKEN ->
+                player.connection.disconnect(Component.literal(DirectAuth.getConfig().getLang().errCharacterTaken));
             case OK -> {
                 // Si tiene que activar la verificación en dos pasos, la línea del QR ya dice que
                 // sigue (y cada línea de chat de más tapa el mapa)
@@ -96,12 +100,7 @@ public class RegisterCommand {
                 // que activar la verificación en dos pasos
                 TwoFactorCommand.finishOrRequireSetup(player, false, (p, hasTwoFactor) -> {
                     // Autenticar automáticamente (la cuenta ya está guardada)
-                    DirectAuth.getLoginManager().setAuthenticated(p, true);
-
-                    // Restaurar posición original si existe (por si se movió al spawn al entrar)
-                    DirectAuth.getPositionManager().restorePosition(p);
-                    // Liberar ancla de restricción y resincronizar efectos
-                    PlayerRestrictionHandler.release(p);
+                    LoginCommand.enterGame(p);
 
                     p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgPremiumEnableHint));
                 });

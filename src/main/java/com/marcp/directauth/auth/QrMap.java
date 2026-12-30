@@ -48,6 +48,14 @@ public final class QrMap {
         DirectAuth.getLoginManager().startQrView(player, slot);
     }
 
+    /**
+     * true si es el mapa del QR. En creativo, el cliente envía al servidor el objeto que mueve en
+     * su inventario: sin esto, el mapa pasaría a existir de verdad (MixinServerGamePacketListenerImpl).
+     */
+    public static boolean isQrMap(ItemStack stack) {
+        return MAP_ID.equals(stack.get(DataComponents.MAP_ID));
+    }
+
     /** Devuelve al cliente lo que de verdad tiene en las ranuras de la barra rápida. */
     public static void hide(ServerPlayer player) {
         DirectAuth.getLoginManager().endQrView(player);

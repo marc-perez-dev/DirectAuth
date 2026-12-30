@@ -2,6 +2,7 @@ package com.marcp.directauth.mixin;
 
 import com.marcp.directauth.DirectAuth;
 import com.marcp.directauth.auth.LoginManager;
+import com.marcp.directauth.auth.QrMap;
 import com.marcp.directauth.events.PlayerRestrictionHandler;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetCarriedItemPacket;
@@ -84,6 +85,12 @@ public abstract class MixinServerGamePacketListenerImpl {
         if (PlayerRestrictionHandler.isRestricted(this.player)) {
             ci.cancel();
             this.player.inventoryMenu.sendAllDataToRemote();
+        } else if (QrMap.isQrMap(packet.itemStack())) {
+            // El mapa del QR de /2fa solo existe en el cliente: ni se guarda ni se tira al suelo. El
+            // inventario real se lo quita (y vuelve el chat); /2fa lo enseña otra vez.
+            ci.cancel();
+            this.player.inventoryMenu.sendAllDataToRemote();
+            DirectAuth.getLoginManager().endQrView(this.player);
         }
     }
 }

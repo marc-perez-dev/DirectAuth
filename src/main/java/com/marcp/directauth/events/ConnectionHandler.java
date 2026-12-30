@@ -7,6 +7,7 @@ import com.marcp.directauth.auth.ConfirmationManager;
 import com.marcp.directauth.auth.LoginManager;
 import com.marcp.directauth.commands.LoginCommand;
 import com.marcp.directauth.commands.TwoFactorCommand;
+import com.marcp.directauth.data.AccessLists;
 import com.marcp.directauth.data.StoredLocation;
 import com.marcp.directauth.data.UserData;
 import com.marcp.directauth.network.JailTraffic;
@@ -79,12 +80,13 @@ public class ConnectionHandler {
             // ANTES de sacarlos: el marcador de "no existe" se devuelve como null.
             boolean preLoaded = DirectAuth.getLoginManager().isPreLoaded(username);
             UserData cachedData = DirectAuth.getLoginManager().getAndRemovePreLoadedData(username);
-            // Ahora, antes de que tickee: el tiempo de juego sube en la jaula y, con el fallback
-            // asíncrono, un jugador nuevo parecería haber jugado ya
             boolean playedBefore = HiddenPositions.hasPlayedBefore(player);
+            // Ahora, antes de que tickee: la jaula la pone a cero, y con el fallback asíncrono ya se
+            // habría perdido
+            float fallDistance = player.fallDistance;
 
             if (preLoaded) {
-                processLogin(player, cachedData, playedBefore);
+                processLogin(player, cachedData, playedBefore, fallDistance);
             } else {
                 // 2. Si no dio tiempo a cargar (raro), hacemos el fallback asíncrono
                 UUID uuid = player.getUUID();
@@ -97,7 +99,7 @@ public class ConnectionHandler {
                         current.connection.disconnect(Component.literal(DirectAuth.getConfig().getLang().errInternal));
                         return;
                     }
-                    processLogin(current, userData, playedBefore);
+                    processLogin(current, userData, playedBefore, fallDistance);
                 }, AuthTasks.onServerThread(player.getServer()));
             }
         }
@@ -109,13 +111,30 @@ public class ConnectionHandler {
      * identificarse) guardó su posición real, vuelve a ella y deja de estar guardada.
      */
     private static void letLocalOwnerIn(ServerPlayer player) {
-        DirectAuth.getLoginManager().setAuthenticated(player, true);
-        DirectAuth.getPositionManager().restorePosition(player);
-        PlayerRestrictionHandler.release(player);
+        LoginCommand.enterGame(player);
+    }
+
+    /**
+     * El login ya comprobó que este jugador no es de otra cuenta (MixinServerLoginPacketListenerImpl),
+     * pero un admin pudo dárselo a otra mientras esta conexión entraba. A partir de aquí ya es un
+     * jugador conectado, y /directauth uuid lo ve (UuidCommand). Solo si juega con la UUID offline de
+     * su nombre: la que tiene guardada una cuenta es suya.
+     */
+    private static void kickIfCharacterTaken(ServerPlayer player, UserData userData) {
+        MinecraftServer server = player.getServer();
+        if (server.usesAuthentication() || (userData != null && userData.getJoinUUID() != null)) return;
+        ServerGamePacketListenerImpl connection = player.connection;
+        DirectAuth.getDatabase().getLoginAsync(player.getGameProfile().getName(), player.getStringUUID()).whenCompleteAsync((login, error) -> {
+            if (error != null) {
+                DirectAuth.LOGGER.error("DirectAuth: Could not check who the player of {} belongs to", player.getGameProfile().getName(), error);
+            } else if (login.playedBy() != null && connection.getConnection().isConnected()) {
+                AuthTasks.kickFromTakenCharacter(connection.player);
+            }
+        }, AuthTasks.onServerThread(server));
     }
 
     // Método auxiliar para no duplicar código
-    private void processLogin(ServerPlayer player, UserData userData, boolean playedBefore) {
+    private void processLogin(ServerPlayer player, UserData userData, boolean playedBefore, float fallDistance) {
         MinecraftServer server = player.getServer();
         Connection connection = player.connection.getConnection();
         UUID mojangUUID = AutoLogin.mojangUUID(connection);
@@ -137,6 +156,8 @@ public class ConnectionHandler {
             return;
         }
 
+        kickIfCharacterTaken(player, userData);
+
         LoginManager loginManager = DirectAuth.getLoginManager();
         boolean hasTwoFactor = userData != null && userData.hasTwoFactor();
 
@@ -145,10 +166,16 @@ public class ConnectionHandler {
             if (pending != null && pending.equalsIgnoreCase(player.getStringUUID())) {
                 // El dueño de la cuenta de Minecraft confirmó la elección de /online. Si no se
                 // guarda, la próxima entrada con Mojang lo vuelve a intentar.
+                String accountName = player.getGameProfile().getName();
+                UUID chosen = player.getUUID();
                 DirectAuth.getDatabase().applyPendingPlayerUUIDAsync(userData.getUsername(), pending).exceptionally(error -> {
                     DirectAuth.LOGGER.error("DirectAuth: Could not save the UUID chosen by {}", userData.getUsername(), error);
                     return false;
-                });
+                }).thenAcceptAsync(applied -> {
+                    // Sus entradas en la lista blanca y los operadores ya se copiaron a la UUID
+                    // elegida, antes de que vanilla las comprobara (MixinServerLoginPacketListenerImpl)
+                    if (applied) AccessLists.leavePreviousPlayer(server, accountName, userData.getAccountUUID(), chosen);
+                }, AuthTasks.onServerThread(server));
             }
         }
 
@@ -167,14 +194,12 @@ public class ConnectionHandler {
                 String username = userData.getUsername();
                 boolean viaMojang = userData.isPremium();
                 finish = (p, has) -> {
-                    DirectAuth.getLoginManager().setAuthenticated(p, true);
                     p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgSessionRestored));
-                    // Si una entrada anterior sin login (p. ej. alguien con su nombre desde otra IP) lo
-                    // movió al spawn, su posición real quedó guardada: devolverlo a ella.
-                    DirectAuth.getPositionManager().restorePosition(p);
-                    // Como tras /login: lo que otras mods le enviaron (o él a ellas) en este mismo
-                    // evento de entrada, antes de que DirectAuth lo autenticara
-                    PlayerRestrictionHandler.release(p);
+                    // Como tras /login. Si una entrada anterior sin login (p. ej. alguien con su nombre
+                    // desde otra IP) lo movió al spawn, su posición real quedó guardada; y lo que otras
+                    // mods le enviaron (o él a ellas) en este mismo evento de entrada, antes de que
+                    // DirectAuth lo autenticara, estaba retenido
+                    LoginCommand.enterGame(p);
                     // Alguien pasó la contraseña (o Mojang) sin el código mientras tenía la sesión pausada
                     if (has && missedAt != null) LoginCommand.showMissedNotice(p, username, missedAt, viaMojang);
                 };
@@ -183,10 +208,8 @@ public class ConnectionHandler {
                 Long missedAt = userData.getTotpMissedAt();
                 String username = userData.getUsername();
                 finish = (p, has) -> {
-                    DirectAuth.getLoginManager().setAuthenticated(p, true);
                     p.sendSystemMessage(Component.literal(DirectAuth.getConfig().getLang().msgAutoLogin));
-                    DirectAuth.getPositionManager().restorePosition(p);
-                    PlayerRestrictionHandler.release(p);
+                    LoginCommand.enterGame(p);
                     if (has && missedAt != null) LoginCommand.showMissedNotice(p, username, missedAt, true);
                     TwoFactorCommand.remindOperator(p, has);
                 };
@@ -208,6 +231,7 @@ public class ConnectionHandler {
         boolean alive = !player.isDeadOrDying() && player.getHealth() > 0;
         StoredLocation hiddenFrom = HiddenPositions.realLocation(player);
         if (hiddenFrom != null && alive && playedBefore) {
+            hiddenFrom.fallDistance = fallDistance;
             DirectAuth.getPositionManager().savePosition(player, hiddenFrom);
         }
 
@@ -231,7 +255,9 @@ public class ConnectionHandler {
                 // ha jugado ya está en el spawn: no hace falta guardarle nada (y así los bots con
                 // nombres aleatorios no hacen crecer el fichero de posiciones).
                 if (alive && playedBefore) {
-                    DirectAuth.getPositionManager().savePosition(player);
+                    StoredLocation location = StoredLocation.fromPlayer(player);
+                    location.fallDistance = fallDistance;
+                    DirectAuth.getPositionManager().savePosition(player, location);
                 }
 
                 // Teletransportar al Spawn del Overworld para no revelar dónde estaba
@@ -267,12 +293,16 @@ public class ConnectionHandler {
 
     /**
      * Un jugador escondido en el spawn que reaparece (murió antes de salir y pulsa "Reaparecer" en
-     * la jaula) ya no está en su posición real: su sitio es donde reaparece.
+     * la jaula) ya no está en su posición real. Se anota en disco: irá a su punto de reaparición al
+     * identificarse, aunque sea en otra entrada (o tras otra persona que entró con su nombre).
      */
     @SubscribeEvent
     public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             HiddenPositions.forget(player);
+            if (!event.isEndConquered() && PlayerRestrictionHandler.isRestricted(player)) {
+                DirectAuth.getPositionManager().saveRespawnedInJail(player);
+            }
         }
     }
 
@@ -292,7 +322,10 @@ public class ConnectionHandler {
                     DirectAuth.LOGGER.warn("DirectAuth: The password of {} was used from {} without passing two-step verification",
                         awaiting.username(), player.getIpAddress());
                 }
-                DirectAuth.getDatabase().setTwoFactorMissedAsync(awaiting.username(), System.currentTimeMillis()).exceptionally(error -> {
+                long missedAt = System.currentTimeMillis();
+                // El dueño puede estar entrando ahora mismo (es lo que ha echado a este jugador)
+                DirectAuth.getLoginManager().preLoadedTwoFactorMissed(awaiting.username(), missedAt);
+                DirectAuth.getDatabase().setTwoFactorMissedAsync(awaiting.username(), missedAt).exceptionally(error -> {
                     DirectAuth.LOGGER.error("DirectAuth: Could not save the two-step verification notice of {}", awaiting.username(), error);
                     return false;
                 });
