@@ -40,14 +40,16 @@ public final class ClientDriver {
     private final Minecraft mc = Minecraft.getInstance();
     private final Path out;
     private final String server;
-    private final Rcon rcon;
+    private final int rconPort;
+    private Rcon rcon;
     private int chatMark;
     private int failures;
 
-    private ClientDriver(Path out, String server, Rcon rcon) {
+    private ClientDriver(Path out, String server, int rconPort) throws IOException {
         this.out = out;
         this.server = server;
-        this.rcon = rcon;
+        this.rconPort = rconPort;
+        this.rcon = new Rcon("127.0.0.1", rconPort, "modtests");
     }
 
     static void install() {
@@ -71,7 +73,7 @@ public final class ClientDriver {
         ClientDriver driver = null;
         try {
             Files.deleteIfExists(out);
-            driver = new ClientDriver(out, server, new Rcon("127.0.0.1", rconPort, "modtests"));
+            driver = new ClientDriver(out, server, rconPort);
             Scenario scenario = (Scenario) Class.forName("com.marcp.directauth.modtests.scenarios." + className(name))
                 .getDeclaredConstructor().newInstance();
             scenario.run(driver);
@@ -160,6 +162,42 @@ public final class ClientDriver {
 
     public String rcon(String command) throws IOException {
         return rcon.command(command);
+    }
+
+    /**
+     * Para el servidor y espera a que run.js lo vuelva a arrancar ("restarts": true en mods.json).
+     * @param crash se cae justo después de un autoguardado, sin sacar a nadie; si no, un /stop normal.
+     */
+    public void restartServer(boolean crash) throws Exception {
+        if (crash) rcon("save-all flush");
+        try {
+            rcon(crash ? "mt crash" : "stop");
+        } catch (IOException expected) {
+            // Se ha caído sin responder
+        }
+        rcon.close();
+        require("lost the connection to the server", waitFor(() -> mc.level == null, 60_000), "screen: " + screenName());
+        // Primero, que el servidor viejo deje de responder; luego, el nuevo
+        awaitRcon(false);
+        awaitRcon(true);
+    }
+
+    private void awaitRcon(boolean up) throws Exception {
+        long end = System.currentTimeMillis() + 240_000;
+        while (System.currentTimeMillis() < end) {
+            try {
+                Rcon next = new Rcon("127.0.0.1", rconPort, "modtests");
+                if (up) {
+                    rcon = next;
+                    return;
+                }
+                next.close();
+            } catch (IOException e) {
+                if (!up) return;
+            }
+            Thread.sleep(200);
+        }
+        throw new IllegalStateException("the server did not " + (up ? "come back" : "stop"));
     }
 
     public void sleep(long ms) throws InterruptedException {

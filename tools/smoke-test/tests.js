@@ -37,11 +37,16 @@ async function logout (b) {
   T.send(b, '/logout')
   await T.expectKick(b, L.msgLogoutSuccess)
 }
-let adminRegistered = false
+let adminBot = null
 async function admin () {
-  const b = adminRegistered ? await login('Admin', '127.0.0.60') : await register('Admin', '127.0.0.60')
-  if (!adminRegistered) { await T.rcon('op Admin'); adminRegistered = true }
-  return b
+  // El mismo bot mientras siga conectado: entrar otra vez con su nombre desde su IP lo echaría sin
+  // dejarle sesión de gracia
+  if (adminBot && adminBot.connected) return adminBot
+  if (adminBot) await T.waitGone('Admin')
+  const first = !adminBot
+  adminBot = first ? await register('Admin', '127.0.0.60') : await login('Admin', '127.0.0.60')
+  if (first) await T.rcon('op Admin')
+  return adminBot
 }
 async function adminCmd (cmd, pattern, timeout) {
   const a = await admin()
@@ -52,8 +57,6 @@ const exists = (rel) => fs.existsSync(path.join(T.WORLD, rel))
 
 // --- Verificación en dos pasos (los códigos los calcula lib.js, como una app de autenticación) ---
 const { nextCode, wrongCode } = T
-// La clave que /2fa enseña para añadirla a mano: 32 letras Base32 en grupos de 4
-const SECRET_RX = /([A-Z2-7]{4}(?: [A-Z2-7]{4}){7})/
 /** Líneas de chat recibidas desde la última marca (sin los recordatorios de la jaula, que van a la barra de acción). */
 const chatLines = (b) => b.msgs.slice(b.mark).filter((m) =>
   ![L.msgAuthReminder, L.msgTwoFactorReminder, L.msgTwoFactorSetupReminder].some((r) => T.re(r).test(m)))
@@ -61,8 +64,7 @@ const chatLines = (b) => b.msgs.slice(b.mark).filter((m) =>
 async function enable2fa (b) {
   T.send(b, '/2fa')
   await T.expect(b, L.msgTwoFactorScanTypeCode)
-  const line = await T.expect(b, SECRET_RX)
-  const secret = line.match(SECRET_RX)[1].replace(/ /g, '')
+  const secret = await T.expectSecret(b)
   T.send(b, `/2fa ${await nextCode(secret)}`)
   await T.expect(b, L.msgTwoFactorEnabled)
   return secret
@@ -430,6 +432,197 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     }
   })
 
+  await test('jail: falling again and again over a hole at spawn does not add up to a lethal fall after leaving the jail', async () => {
+    const NAME = process.env.FALL || 'FallPit'
+    const fall = () => T.rcon(`data get entity ${NAME} FallDistance`)
+    const owner = await register(NAME, '127.0.0.200', PW, { options: { respawn: false } })
+    await T.rcon(`tp ${NAME} 60 -60 60`)
+    await T.sleep(500)
+    await T.quit(owner) // deja sesión de gracia
+    await T.waitGone(NAME)
+    // Un hueco de tres bloques bajo el punto de la jaula: el jugador cae y vuelve al ancla sin parar
+    await T.rcon('fill -1 -63 -1 1 -61 1 minecraft:air')
+    try {
+      const imp = await joinOk(NAME, '127.0.0.201', { options: { respawn: false } })
+      await T.expect(imp, L.msgLoginRequest)
+      const returned = imp.positions.length
+      // Menos de 4 s: sin allow-flight, vanilla lo echa por flotar (con allow-flight=true, se
+      // sumaría sin límite; FALL_WAIT para probarlo)
+      await T.sleep(Number(process.env.FALL_WAIT || 3000))
+      const returns = imp.positions.length - returned
+      T.assert(returns > 3 && imp.connected, `control: the jail only brought the player back ${returns} times`)
+      const inJail = await fall()
+      console.log(`      ${returns} returns to the anchor, fall distance ${inJail}`)
+      await T.quit(imp)
+      await T.waitGone(NAME)
+      // El dueño entra con su sesión: toca el suelo en su sitio
+      const o = await joinOk(NAME, '127.0.0.200', { options: { respawn: false } })
+      await T.expect(o, L.msgSessionRestored)
+      await T.sleep(2000)
+      T.assert(T.near(await T.posOf(NAME), [60.5, -60, 60.5]), `owner at ${await T.posOf(NAME)}`)
+      T.assert(o.health === 20, `the owner took fall damage from the jail (fall distance there: ${inJail}): health ${o.health}`)
+      await logout(o)
+      // Y quien espera en la jaula y entra con la contraseña
+      const p = await joinOk(NAME, '127.0.0.200', { options: { respawn: false } })
+      await T.expect(p, L.msgLoginRequest)
+      await T.sleep(2500)
+      T.send(p, `/login ${PW}`)
+      await T.expect(p, L.msgAuthenticated)
+      await T.sleep(2000)
+      T.assert(p.health === 20, `fall damage after /login: health ${p.health}`)
+    } finally {
+      await T.rcon('fill -1 -63 -1 1 -62 1 minecraft:dirt')
+      await T.rcon('fill -1 -61 -1 1 -61 1 minecraft:grass_block')
+    }
+  })
+
+  await test('jail: a player who left while falling keeps falling from there after /login, with the full fall damage', async () => {
+    const NAME = process.env.FALLREAL || 'FallReal'
+    const opts = { options: { respawn: false } }
+    let b = await register(NAME, '127.0.0.202', PW, opts)
+    await T.rcon(`tp ${NAME} 64 -44 60`)
+    await T.sleep(700)
+    await T.quit(b)
+    await T.waitGone(NAME)
+    const saved = await T.playerFile(T.offlineUUID(NAME))
+    const total = saved.FallDistance + saved.Pos[1] + 60
+    T.assert(saved.FallDistance > 2 && saved.Pos[1] > -59, `setup: not saved in mid-air: fallen ${saved.FallDistance}, at ${saved.Pos}`)
+    b = await joinOk(NAME, '127.0.0.203', opts)
+    await T.expect(b, L.msgLoginRequest)
+    await T.sleep(1000)
+    T.assert(b.health === 20, `hurt in the jail: ${b.health}`)
+    // La más baja: en pacífico se cura sola enseguida
+    let lowest = 20
+    b._client.on('update_health', (p) => { lowest = Math.min(lowest, p.health) })
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgAuthenticated)
+    await T.sleep(2500)
+    const expected = 20 - Math.ceil(total - 3)
+    T.assert(Math.abs(lowest - expected) <= 1, `fell ${total} blocks in all, expected about ${expected} health, got ${lowest}`)
+  })
+
+  await test('jail: hits leave no damage, armour wear, fire or harmful effects; the effects the player had survive', async () => {
+    const NAME = process.env.HIT || 'HitJail'
+    let b = await register(NAME, '127.0.0.204')
+    await T.rcon(`item replace entity ${NAME} armor.chest with minecraft:iron_chestplate`)
+    await T.rcon(`effect give ${NAME} minecraft:slowness 600`)
+    await T.sleep(300)
+    await logout(b)
+    b = await joinOk(NAME, '127.0.0.204')
+    await T.expect(b, L.msgLoginRequest)
+    await T.sleep(500)
+    const worn = () => rconTest(`execute if data entity ${NAME} Inventory[{Slot:102b}].components."minecraft:damage"`)
+    const has = (effect) => rconTest(`execute if data entity ${NAME} active_effects[{id:"minecraft:${effect}"}]`)
+    const fire = async () => Number((await T.rcon(`data get entity ${NAME} Fire`)).match(/(-?\d+)s\s*$/)?.[1])
+    const attack = async () => {
+      await T.rcon(`damage ${NAME} 4 minecraft:mob_attack`)
+      const p = await T.posOf(NAME)
+      await T.rcon(`summon minecraft:splash_potion ${p[0]} ${p[1] + 2.5} ${p[2]} {Item:{id:"minecraft:splash_potion",count:1,components:{"minecraft:potion_contents":{potion:"minecraft:poison"}}}}`)
+        .then((r) => /Summoned/.test(r) ? r : T.rcon(`summon minecraft:potion ${p[0]} ${p[1] + 2.5} ${p[2]} {Item:{id:"minecraft:splash_potion",count:1,components:{"minecraft:potion_contents":{potion:"minecraft:poison"}}}}`))
+      await T.sleep(1000)
+      await T.rcon(`summon minecraft:small_fireball ${p[0]} ${p[1] + 3} ${p[2]} {Motion:[0.0,-0.5,0.0]}`)
+      await T.sleep(600)
+    }
+    await attack()
+    T.assert(b.health === 20, `took damage: ${b.health}`)
+    T.assert(!(await worn()), 'the armour lost durability in the jail')
+    T.assert(!(await has('poison')), 'poisoned in the jail')
+    T.assert((await fire()) <= 0, `set on fire in the jail: ${await fire()}`)
+    T.assert(await has('slowness'), 'the effect the player already had is gone')
+    // Los buenos sí (los da, por ejemplo, un faro)
+    await T.rcon(`effect give ${NAME} minecraft:haste 60`)
+    T.assert(await has('haste'), 'a beneficial effect was refused in the jail')
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgAuthenticated)
+    await T.sleep(500)
+    T.assert(await has('slowness') && !(await has('poison')) && (await fire()) <= 0, 'effects or fire changed at /login')
+    // Control positivo: lo mismo, ya fuera de la jaula
+    await attack()
+    const burning = await fire()
+    T.assert(await worn(), 'control: the armour did not wear after /login')
+    T.assert(b.health < 20, 'control: no damage after /login')
+    T.assert(await has('poison'), 'control: not poisoned after /login')
+    T.assert(burning > 0, `control: not on fire after /login (${burning})`)
+    await T.rcon(`effect clear ${NAME}`)
+    await T.rcon('fill -4 -60 -4 4 -58 4 minecraft:air replace minecraft:fire')
+  })
+
+  await test('jail: no server command suggestions nor operator feedback for a jailed operator', async () => {
+    const NAME = process.env.OPJAIL || 'OpJail'
+    let b = await register(NAME, '127.0.0.205')
+    await T.rcon(`op ${NAME}`)
+    await logout(b)
+    try {
+      const a = await admin()
+      b = await joinOk(NAME, '127.0.0.206')
+      await T.expect(b, L.msgLoginRequest)
+      const answers = []
+      b._client.on('tab_complete', (p) => answers.push(p))
+      const FEEDBACK = /\[Admin: .*Set the time to 1234/
+      const attempt = async () => {
+        b.mark = b.msgs.length
+        b._client.write('tab_complete', { transactionId: 5, text: '/tp ' })
+        T.send(a, '/time set 1234')
+        await T.expect(a, /Set the time to 1234/)
+        await T.sleep(800)
+      }
+      await attempt()
+      T.assert(answers.length === 0, `suggestions sent to a jailed player: ${JSON.stringify(answers)}`)
+      T.assert(!b.msgs.some((m) => FEEDBACK.test(m)), `operator feedback sent to a jailed player: ${JSON.stringify(b.msgs)}`)
+      // Control positivo: ya autenticado, recibe las dos cosas
+      T.send(b, `/login ${PW}`)
+      await T.expect(b, L.msgAuthenticated)
+      await attempt()
+      T.assert(answers.length > 0, 'control: no suggestions after /login')
+      await T.expect(b, FEEDBACK)
+    } finally {
+      await T.rcon(`deop ${NAME}`)
+    }
+  })
+
+  await test('respawn while jailed: whoever logs in later, in another join, goes to the respawn point (/login and grace session)', async () => {
+    for (const [NAME, how, ip] of [[process.env.RESP1 || 'RespSess', 'session', 207], [process.env.RESP2 || 'RespLogin', 'login', 209]]) {
+      const opts = { options: { respawn: false } }
+      let b = await register(NAME, `127.0.0.${ip}`, PW, opts)
+      await T.rcon(`spawnpoint ${NAME} 70 -60 70`)
+      await T.rcon(`tp ${NAME} 80 -60 80`)
+      await T.sleep(500)
+      await T.rcon(`kill ${NAME}`)
+      await T.sleep(800)
+      T.assert(b.health === 0, `bot not dead: ${b.health}`)
+      await T.quit(b)
+      await T.waitGone(NAME)
+      // Alguien con su nombre pulsa "Reaparecer" en la jaula y se va
+      const imp = await joinOk(NAME, `127.0.0.${ip + 1}`, opts)
+      T.assert(imp.joinedDead, 'did not join dead')
+      imp.respawn()
+      await T.sleep(1500)
+      T.assert(T.near(await T.posOf(NAME), SPAWN, 2), `respawned in the jail at ${await T.posOf(NAME)}`)
+      await T.quit(imp)
+      await T.waitGone(NAME)
+      if (how === 'session') {
+        b = await joinOk(NAME, `127.0.0.${ip}`, opts)
+        await T.expect(b, L.msgSessionRestored)
+      } else {
+        b = await joinOk(NAME, `127.0.0.${ip + 1}`, opts)
+        await T.expect(b, L.msgLoginRequest)
+        T.send(b, `/login ${PW}`)
+        await T.expect(b, L.msgAuthenticated)
+      }
+      await T.sleep(1000)
+      T.assert(T.near(await T.posOf(NAME), [70.5, -60, 70.5], 2), `${how}: at ${await T.posOf(NAME)}, not at the respawn point`)
+      // Solo una vez: la siguiente entrada lo deja donde estaba
+      await T.rcon(`tp ${NAME} 90 -60 90`)
+      await T.sleep(500)
+      await logout(b)
+      await T.sleep(1100)
+      b = await login(NAME, `127.0.0.${ip}`)
+      await T.sleep(500)
+      T.assert(T.near(await T.posOf(NAME), [90.5, -60, 90.5]), `${how}: next join at ${await T.posOf(NAME)}`)
+      await T.quit(b)
+    }
+  })
+
   // ========== Bloqueo por intentos ==========
   await test('lockout: survives reconnect and case variants, other IP unaffected, resetpass clears it', async () => {
     await T.setConfig({ loginCooldownMs: 200 })
@@ -518,14 +711,18 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await T.waitGone(A)
     // B pasa a jugar con la UUID de A (la de su nombre: la cuenta de A no la tiene guardada)
     const out = await T.rcon(`directauth uuid ${B} ${T.offlineUUID(A)}`)
-    T.assert(T.re(L.msgAdminUuidSet).test(out), `uuid not set: ${out}`)
+    T.assert(T.re(L.msgAdminUuidChanged).test(out), `uuid not set: ${out}`)
     b = await joinOk(B, IP)
     T.assert(b._client.uuid === T.offlineUUID(A), `joined as ${b._client.uuid}`)
     await T.expect(b, L.msgLoginRequest)
     await T.expectNo(b, L.msgSessionRestored, 500)
     await T.quit(b)
     await T.waitGone(B)
-    // La sesión no se borró: sigue siendo de A
+    // La sesión no se borró: sigue siendo de A, que puede volver cuando B deja su jugador
+    const refused = await T.join(A, IP)
+    await T.expectKick(refused, L.errCharacterTaken)
+    const back = await T.rcon(`directauth uuid ${B} offline`)
+    T.assert(T.re(L.msgAdminUuidChanged).test(back), `uuid not set: ${back}`)
     const a2 = await joinOk(A, IP)
     await T.expect(a2, L.msgSessionRestored)
   })
@@ -597,7 +794,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     b._client.on('set_slot', (p) => slots.push(p))
     T.send(b, '/2fa')
     await T.expect(b, L.msgTwoFactorScanTypeCode)
-    const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+    const secret = await T.expectSecret(b)
     await T.sleep(300)
     // Dos líneas cortas: más tapan la parte de abajo del mapa
     T.assert(chatLines(b).length === 2, `setup sent ${chatLines(b).length} chat lines: ${JSON.stringify(chatLines(b))}`)
@@ -609,7 +806,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     T.assert(await T.countItem('TfaSet', 'minecraft:filled_map') === 0, 'a real map was given to the player')
     // /2fa otra vez enseña el mismo secreto (el QR ya escaneado sigue valiendo)
     T.send(b, '/2fa')
-    const again = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+    const again = await T.expectSecret(b)
     T.assert(again === secret, 'a second /2fa changed the secret')
     T.send(b, `/2fa ${wrongCode(secret)}`)
     await T.expect(b, L.errTwoFactorWrongCodeSimple)
@@ -623,6 +820,63 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await T.expect(b, L.msgTwoFactorStatusOn)
   })
 
+  await test('2fa: in creative, the QR map sent back by the client is not stored nor dropped', async () => {
+    const NAME = process.env.TFACR || 'TfaCreative'
+    const b = await register(NAME, '127.0.0.211')
+    await T.rcon(`gamemode creative ${NAME}`)
+    await T.rcon('kill @e[type=item]')
+    const mapId = b.registry.itemsByName.filled_map.id
+    let map = null; let resent = 0
+    b._client.on('set_slot', (p) => { if (p.item && p.item.itemId === mapId) map = p.item })
+    b._client.on('window_items', () => resent++)
+    T.send(b, '/2fa')
+    await T.expectSecret(b)
+    await T.sleep(300)
+    T.assert(map, 'no map received')
+    const before = resent
+    b._client.write('set_creative_slot', { slot: 40, item: map })
+    b._client.write('set_creative_slot', { slot: -1, item: map })
+    await T.sleep(600)
+    T.assert(await T.countItem(NAME, 'minecraft:filled_map') === 0, 'the QR map became a real item')
+    T.assert(!(await rconTest('execute if entity @e[type=item]')), 'the QR map was dropped in the world')
+    T.assert(resent > before, 'the real inventory was not sent back')
+    // Control positivo: otro objeto sí
+    const Item = require('prismarine-item')('1.21.1')
+    b._client.write('set_creative_slot', { slot: 40, item: Item.toNotch(new Item(b.registry.itemsByName.diamond_block.id, 3)) })
+    await T.sleep(500)
+    T.assert(await T.countItem(NAME, 'minecraft:diamond_block') === 3, 'control: creative slot did nothing')
+    await T.rcon(`gamemode survival ${NAME}`)
+  })
+
+  await test('2fa: turning it on kicks the other connections of the account and drops its grace sessions, not whoever turned it on', async () => {
+    const [A, B, C] = process.env.TFAREV ? [process.env.TFAREV + 'x', process.env.TFAREV + 'X', process.env.TFAREV.toUpperCase() + 'X'] : ['TfaRev', 'TFAREV', 'tfarev']
+    const a = await register(A, '127.0.0.212')
+    const other = await login(B, '127.0.0.213')
+    let left = await login(C, '127.0.0.214')
+    await T.quit(left)
+    await T.waitGone(C)
+    // Control: esa sesión de gracia vale antes de activarla
+    left = await joinOk(C, '127.0.0.214')
+    await T.expect(left, L.msgSessionRestored)
+    await T.quit(left)
+    await T.waitGone(C)
+    const secret = await enable2fa(a)
+    await T.expectKick(other, L.msgTwoFactorSetupRaceKick)
+    await T.expectConnected(a, 500)
+    T.send(a, '/me still_here')
+    await T.expect(a, /still_here/)
+    left = await joinOk(C, '127.0.0.214')
+    await T.expect(left, L.msgLoginRequest)
+    await T.expectNo(left, L.msgSessionRestored, 300)
+    await T.quit(left)
+    // La sesión de quien la activó es de después: sigue valiendo
+    await T.quit(a)
+    await T.waitGone(A)
+    const back = await joinOk(A, '127.0.0.212')
+    await T.expect(back, L.msgSessionRestored)
+    T.assert(T.user(A).totpSecret === secret, 'secret not stored')
+  })
+
   await test('2fa: no player chat while the QR is on screen; it comes back after switching hotbar slot or confirming', async () => {
     const b = await register('TfaQrChat', '127.0.0.178')
     const other = await register('TfaQrTalk', '127.0.0.179')
@@ -633,7 +887,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await say('qr_before')
     await T.expect(b, /qr_before/)
     T.send(b, '/2fa')
-    const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+    const secret = await T.expectSecret(b)
     await say('qr_hidden_chat')
     T.send(other, '/msg TfaQrChat qr_hidden_msg')
     await T.expectNo(b, /qr_hidden_/, 800)
@@ -644,7 +898,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await T.expect(b, /qr_after_slot/)
     // /2fa otra vez lo vuelve a enseñar (en la ranura de ahora) y a silenciar; confirmar lo termina
     T.send(b, '/2fa')
-    await T.expect(b, SECRET_RX)
+    await T.expectSecret(b)
     await say('qr_hidden_again')
     await T.expectNo(b, /qr_hidden_again/, 800)
     T.send(b, `/2fa ${await nextCode(secret)}`)
@@ -662,7 +916,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     // Control: sin configuración pendiente, el chat le llega al otro
     await say('chat_before_setup')
     T.send(b, '/2fa')
-    const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+    const secret = await T.expectSecret(b)
     await T.rcon('datest clear')
     other.mark = other.msgs.length
     // Lo que no es un código sale como siempre, aunque esté configurándola
@@ -824,6 +1078,24 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await T.expectNo(b, L.msgTwoFactorMissed, 800)
   })
 
+  await test('2fa: the owner whose join kicks an intruder who owed the code is warned in that same join', async () => {
+    const NAME = process.env.TFAKICK || 'TfaMissKick'
+    let b = await register(NAME, '127.0.0.215')
+    await enable2fa(b)
+    await T.quit(b) // deja sesión de gracia
+    await T.waitGone(NAME)
+    const imp = await joinOk(NAME, '127.0.0.216')
+    T.send(imp, `/login ${PW}`)
+    await T.expect(imp, L.msgTwoFactorCodeRequest)
+    // El dueño entra con el intruso aún conectado: lo echa al entrar
+    b = await joinOk(NAME, '127.0.0.215')
+    await T.expectKick(imp, /.*/)
+    await T.expect(b, L.msgSessionRestored)
+    await T.expect(b, L.msgTwoFactorMissed)
+    await T.sleep(300)
+    T.assert(T.user(NAME).totpMissedAt == null, 'missed code not cleared after the warning')
+  })
+
   await test('2fa: a grace session skips the code; another IP is asked for it', async () => {
     let b = await register('TfaGrace', '127.0.0.155')
     const secret = await enable2fa(b)
@@ -963,7 +1235,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
       await T.expect(b, L.msgLoginRequest)
       T.send(b, `/login ${PW}`)
       await T.expect(b, L.msgTwoFactorScanRequiredOps)
-      const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+      const secret = await T.expectSecret(b)
       await T.expectNo(b, L.msgAuthenticated, 300)
       T.send(b, '/time set 2000')
       await T.expect(b, L.msgUseCommands)
@@ -1048,6 +1320,61 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     }
   })
 
+  await test('2fa: admin turns it off while the player owes the code: a Mojang join finishes, a password login starts again', async () => {
+    const NAME = process.env.TFAOFFM || 'TfaOffMoj'
+    const ONLINE = crypto.randomUUID()
+    const off = async (name) => T.assert(T.re(L.msgAdmin2faDisabled).test(await T.rcon(`directauth 2fa ${name} off`)), 'not disabled')
+    await makePremium(NAME, '127.0.0.217', ONLINE)
+    try {
+      let b = await joinOk(NAME, '127.0.0.217')
+      await T.expect(b, L.msgAutoLogin)
+      await enable2fa(b)
+      await logout(b)
+      b = await joinOk(NAME, '127.0.0.217')
+      await T.expect(b, L.msgTwoFactorCodeRequest)
+      T.send(b, '/me jailed_off')
+      await T.expect(b, L.msgUseCommands)
+      b.mark = b.msgs.length
+      await off(NAME)
+      await T.expect(b, L.msgTwoFactorDisabledByAdmin)
+      await T.expect(b, L.msgAutoLogin)
+      T.send(b, '/me free_off')
+      await T.expect(b, /free_off/)
+
+      // Con el login a medias (esperando a Mojang): no se le pide el código del secreto anterior
+      await enable2fa(b)
+      await logout(b)
+      await T.premium(NAME, ONLINE, { delayMs: 3000 })
+      const asked = T.hasJoinedRequests(NAME)
+      const pending = T.join(NAME, '127.0.0.217', { timeout: 30000 })
+      for (let i = 0; i < 100 && T.hasJoinedRequests(NAME) === asked; i++) await T.sleep(50)
+      T.assert(T.hasJoinedRequests(NAME) > asked, 'the join never asked Mojang')
+      await off(NAME)
+      b = await pending
+      T.assert(b.spawned, `turned away: ${b.kickReason}`)
+      await T.expect(b, L.msgAutoLogin)
+      T.assert(!b.msgs.some((m) => T.re(L.msgTwoFactorCodeRequest).test(m)), 'asked for a code of the old secret')
+    } finally {
+      T.notPremium(NAME)
+    }
+
+    // Con contraseña: sigue en la jaula hasta otro /login, ya sin código
+    const PASS = process.env.TFAOFFP || 'TfaOffPw'
+    let p = await register(PASS, '127.0.0.218')
+    await enable2fa(p)
+    await logout(p)
+    p = await joinOk(PASS, '127.0.0.218')
+    T.send(p, `/login ${PW}`)
+    await T.expect(p, L.msgTwoFactorCodeRequest)
+    p.mark = p.msgs.length
+    await off(PASS)
+    await T.expect(p, L.msgTwoFactorDisabledByAdmin)
+    await T.expectNo(p, L.msgAuthenticated, 500)
+    await T.sleep(1100)
+    T.send(p, `/login ${PW}`)
+    await T.expect(p, L.msgAuthenticated)
+  })
+
   await test('2fa: with twoFactor "ops" an Online Mode operator without it also stays in the jail until /2fa', async () => {
     const NAME = 'TfaPOp'
     await makePremium(NAME, '127.0.0.172', '00000000-0000-4000-8000-0000000003fa')
@@ -1057,7 +1384,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
       // Mojang lo identifica, pero no basta: un token de sesión robado también pasa por Mojang
       const b = await joinOk(NAME, '127.0.0.172')
       await T.expect(b, L.msgTwoFactorScanRequiredOps)
-      const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+      const secret = await T.expectSecret(b)
       await T.expectNo(b, L.msgAutoLogin, 300)
       T.send(b, '/time set 5000')
       await T.expect(b, L.msgUseCommands)
@@ -1088,7 +1415,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
       await T.sleep(3500)
       T.send(b, `/register ${PW}`)
       await T.expect(b, L.msgTwoFactorScanRequired)
-      const secret = (await T.expect(b, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+      const secret = await T.expectSecret(b)
       // Solo las dos líneas del QR (la de cuenta registrada sobra: la del QR ya dice que sigue)
       await T.sleep(300)
       T.assert(chatLines(b).length === 2, `register + required setup sent ${chatLines(b).length} chat lines: ${JSON.stringify(chatLines(b))}`)
@@ -1118,7 +1445,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
       await T.expect(old, L.msgLoginRequest)
       T.send(old, `/login ${PW}`)
       await T.expect(old, L.msgTwoFactorScanRequired)
-      const oldSecret = (await T.expect(old, SECRET_RX)).match(SECRET_RX)[1].replace(/ /g, '')
+      const oldSecret = await T.expectSecret(old)
       await T.sleep(300)
       T.assert(chatLines(old).length === 2, `login + required setup sent ${chatLines(old).length} chat lines: ${JSON.stringify(chatLines(old))}`)
       T.send(old, `/login ${PW}`)
@@ -1154,6 +1481,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
       T.assert(T.user('TfaDisOff').totpSecret == null, 'set up while disabled')
       // Sigue pidiéndose el código a quien ya la tenía
       has = await login2fa('TfaDisOn', '127.0.0.176', secret)
+      await T.sleep(1100) // cooldown del código del login (loginCooldownMs)
       T.send(has, `/2fa off ${await nextCode(secret)}`)
       await T.expect(has, L.msgTwoFactorDisabled)
       T.assert(T.user('TfaDisOn').totpSecret == null, 'not turned off')
@@ -1263,9 +1591,10 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     await T.sleep(500)
     T.notPremium('Notch')
     T.assert(!other.connected, 'another Mojang account stayed connected')
-    // El kick llega en el mismo tick que la entrada y el bot a veces no llega a leer el motivo
+    // Se rechaza en el login ("Notch (/ip:puerto)"), antes de que vanilla eche a quien juegue con esa UUID
+    T.assert(!other.spawned, 'another Mojang account got into the world')
     const reason = T.strip(L.msgPremiumError).split('\n')[0]
-    T.assert(T.serverLogSince(logAt).includes(`Notch lost connection: ${reason}`), `no "${reason}" kick in the server log`)
+    T.assert(T.serverLogSince(logAt).split('\n').some((l) => l.includes('Notch (') && l.includes(`lost connection: ${reason}`)), `no "${reason}" kick in the server log`)
   })
 
   await test('premium: admin disables online mode while offline; the account keeps its UUID', async () => {
@@ -1375,7 +1704,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     // A la de Mojang, que aún no tiene jugador: aviso, y quien estaba conectado vuelve a entrar
     const a = await admin()
     T.send(a, '/directauth uuid Dinnerbone mojang')
-    await T.expect(a, T.re(L.msgAdminUuidSet), 15000)
+    await T.expect(a, T.re(L.msgAdminUuidChanged), 15000)
     await T.expect(a, T.re(L.msgAdminUuidNoData))
     await T.expectKick(b, L.msgAdminUuidKick)
     T.assert(T.user('Dinnerbone').playerUUID === DB_ON, `db: ${JSON.stringify(T.user('Dinnerbone'))}`)
@@ -1388,7 +1717,7 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
 
     // De vuelta a la offline, que sí tiene jugador (sin aviso); el de Mojang se queda guardado
     out = await T.rcon('directauth uuid Dinnerbone offline')
-    T.assert(T.re(L.msgAdminUuidSet).test(out) && !T.re(L.msgAdminUuidNoData).test(out), `offline: ${JSON.stringify(out)}`)
+    T.assert(T.re(L.msgAdminUuidChanged).test(out) && !T.re(L.msgAdminUuidNoData).test(out), `offline: ${JSON.stringify(out)}`)
     await T.sleep(1100) // loginCooldownMs desde el /login anterior
     const o = await login('Dinnerbone', '127.0.0.47')
     T.assert(o._client.uuid === DB_OFF, `joined as ${o._client.uuid}`)
@@ -1462,6 +1791,318 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     // Ya es suya: sigue con ella aunque le quiten el Modo Online
     await adminCmd('/directauth online Dinnerbone false', T.re(L.msgAdminPremiumUpdated), 10000)
     T.assert(T.user('Dinnerbone').playerUUID === DB_ON, `kept: ${JSON.stringify(T.user('Dinnerbone'))}`)
+  })
+
+  await test('2fa: /online confirmed after the account got Online Mode another way changes nothing', async () => {
+    const NAME = 'Searge' // cuenta de Minecraft real: /online la busca en Mojang
+    const b = await register(NAME, '127.0.0.235')
+    const secret = await enable2fa(b)
+    await T.sleep(1100)
+    T.send(b, `/online ${PW}`)
+    await T.expect(b, L.msgConfirmCodeRequest, 15000)
+    // Mientras espera el código, otra conexión de la cuenta lo activa y elige el jugador de Mojang
+    const PENDING = crypto.randomUUID()
+    T.db('UPDATE users SET isPremium = 1, onlineUUID = ?, playerUUID = ?, pendingPlayerUUID = ? WHERE username = ?', [PENDING, T.offlineUUID(NAME), PENDING, NAME.toLowerCase()], { write: true })
+    const before = T.user(NAME)
+    T.send(b, `/directauth confirm ${await nextCode(secret)}`)
+    await T.expect(b, L.msgAlreadyPremium)
+    const after = T.user(NAME)
+    for (const column of ['isPremium', 'onlineUUID', 'playerUUID', 'pendingPlayerUUID']) {
+      T.assert(after[column] === before[column], `${column} overwritten: ${after[column]}, was ${before[column]}`)
+    }
+  })
+
+  await test('2fa: /online also needs a code, before enabling Online Mode and before the choice of player', async () => {
+    const NAME = 'Grumm' // cuenta de Minecraft real: /online la busca en Mojang
+    const b = await register(NAME, '127.0.0.219')
+    const secret = await enable2fa(b)
+    const online = async () => {
+      await T.sleep(1100)
+      T.send(b, `/online ${PW}`)
+      await T.expect(b, L.msgConfirmCodeRequest, 15000)
+      T.assert(T.user(NAME).isPremium === 0, 'enabled without the code')
+    }
+    await online()
+    T.send(b, `/directauth confirm ${wrongCode(secret)}`)
+    await T.expect(b, L.errTwoFactorWrongCodeSimple)
+    T.assert(T.user(NAME).isPremium === 0, 'enabled with a wrong code')
+    await online()
+    T.send(b, `/directauth confirm ${await nextCode(secret)}`)
+    await T.expect(b, L.msgPremiumEnabled)
+    let u = T.user(NAME)
+    T.assert(u.isPremium === 1 && u.playerUUID === T.offlineUUID(NAME), `db: ${JSON.stringify(u)}`)
+    // Con un jugador guardado bajo la UUID de Mojang: el código, y después la elección
+    const mojang = u.onlineUUID
+    await T.rcon(`directauth online ${NAME} false`)
+    await T.rcon('save-all')
+    await T.sleep(500)
+    fs.copyFileSync(path.join(T.WORLD, 'playerdata', `${T.offlineUUID(NAME)}.dat`), path.join(T.WORLD, 'playerdata', `${mojang}.dat`))
+    await online()
+    T.assert(!b.msgs.some((m) => T.re(L.msgOnlineChoice).test(m)), 'choice offered before the code')
+    T.send(b, `/directauth confirm ${await nextCode(secret)}`)
+    await T.expect(b, L.msgOnlineChoice)
+    T.assert(T.user(NAME).isPremium === 0, 'enabled before choosing')
+    T.send(b, '/directauth confirm current')
+    await T.expect(b, L.msgPremiumEnabled)
+    u = T.user(NAME)
+    T.assert(u.isPremium === 1 && u.playerUUID === T.offlineUUID(NAME) && u.pendingPlayerUUID === null, `db: ${JSON.stringify(u)}`)
+  })
+
+  await test('uuid: a character given to an account can only be opened by that account', async () => {
+    const ID = process.env.CHARID || 'Q'
+    const FOO = `ChFoo${ID}`; const BAR = `ChBar${ID}`; const low = FOO.toLowerCase()
+    const FOO_UUID = T.offlineUUID(FOO)
+    const TAKEN = T.re(L.errCharacterTaken)
+    let bar = await register(BAR, '127.0.0.228')
+    await logout(bar)
+    const out = await T.rcon(`directauth uuid ${BAR} ${FOO_UUID}`)
+    T.assert(T.re(L.msgAdminUuidChanged).test(out), `uuid not set: ${out}`)
+    await T.sleep(1100)
+    bar = await login(BAR, '127.0.0.228')
+    T.assert(bar._client.uuid === FOO_UUID, `joined as ${bar._client.uuid}`)
+
+    // Sin cuenta, y con Bar jugando
+    const refused = async (what) => {
+      const b = await T.join(FOO, '127.0.0.229')
+      T.assert(!b.spawned, `${what}: got into the world`)
+      await T.expectKick(b, TAKEN)
+      T.assert(!b.kickReason.toLowerCase().includes(BAR.toLowerCase()), `the other account is named: ${b.kickReason}`)
+      await T.expectConnected(bar, 500)
+    }
+    await refused('without an account')
+    T.send(bar, '/me still_bar')
+    await T.expect(bar, /still_bar/)
+
+    // Otra variante de mayúsculas es otro jugador: puede registrarse y jugar con el suyo...
+    const foo = await register(low, '127.0.0.229')
+    T.assert(foo._client.uuid === T.offlineUUID(low), `joined as ${foo._client.uuid}`)
+    T.send(foo, '/me own_character')
+    await T.expect(foo, /own_character/)
+    await T.quit(foo)
+    await T.waitGone(low)
+    // ...pero esa cuenta no abre el jugador de Bar
+    await refused('with an account made as another case variant')
+    const again = await joinOk(low, '127.0.0.229')
+    await T.expect(again, L.msgSessionRestored)
+    await logout(again)
+
+    // Control: cuando Bar deja ese jugador, Foo vuelve a entrar con él
+    const back = await T.rcon(`directauth uuid ${BAR} offline`)
+    T.assert(T.re(L.msgAdminUuidChanged).test(back), `uuid not set: ${back}`)
+    await T.expectKick(bar, L.msgAdminUuidKick)
+    await T.waitGone(BAR)
+    await T.sleep(1100)
+    const owner = await login(FOO, '127.0.0.229')
+    T.assert(owner._client.uuid === FOO_UUID, `joined as ${owner._client.uuid}`)
+    await T.sleep(1100)
+    bar = await login(BAR, '127.0.0.228')
+    T.assert(bar._client.uuid === T.offlineUUID(BAR), `joined as ${bar._client.uuid}`)
+  })
+
+  await test('uuid: a character given to another account while its player is in the jail cannot be registered', async () => {
+    const ID = process.env.CHARID || 'Q'
+    const NAME = `ChRace${ID}`; const BAR = `ChRaceBar${ID}`
+    const bar = await register(BAR, '127.0.0.230')
+    await logout(bar)
+    const b = await joinOk(NAME, '127.0.0.231')
+    await T.expect(b, L.msgWelcome)
+    await T.sleep(1100)
+    // El comando se niega mientras ese jugador está conectado: se escribe en la base de datos, como
+    // si el cambio hubiera llegado entre su comprobación y la entrada
+    T.db('UPDATE users SET playerUUID = ? WHERE username = ?', [T.offlineUUID(NAME), BAR.toLowerCase()], { write: true })
+    T.send(b, `/register ${PW}`)
+    await T.expectKick(b, L.errCharacterTaken)
+    T.assert(!T.user(NAME), 'the account was registered')
+    // Control: sin el cambio se registra
+    T.db('UPDATE users SET playerUUID = NULL WHERE username = ?', [BAR.toLowerCase()], { write: true })
+    await T.waitGone(NAME)
+    await register(NAME, '127.0.0.231')
+  })
+
+  // ---- Lista blanca, operadores y baneos (van por UUID) ----
+  const accessList = (file, uuid) => JSON.parse(fs.readFileSync(path.join(T.RUN, file), 'utf8')).find((e) => e.uuid === uuid)
+  const WL = 'whitelist.json'; const OPS = 'ops.json'; const BANS = 'banned-players.json'
+
+  await test('uuid: /directauth uuid moves the whitelist, operator and ban entries of the account', async () => {
+    const NAME = process.env.UUIDLIST || 'UuidLists'
+    const OLD = T.offlineUUID(NAME)
+    const NEW = crypto.randomUUID()
+    const NEW2 = crypto.randomUUID()
+    let b = await register(NAME, '127.0.0.220')
+    await T.rcon(`whitelist add ${NAME}`)
+    await T.rcon(`op ${NAME}`)
+    T.assert(accessList(WL, OLD) && accessList(OPS, OLD), 'setup: not listed')
+    const level = accessList(OPS, OLD).level
+    await logout(b)
+    await T.rcon('whitelist on')
+    try {
+      // Sin conectar y sin UUID guardada: se encuentra por el nombre
+      let out = await T.rcon(`directauth uuid ${NAME} ${NEW}`)
+      T.assert(T.re(L.msgAdminUuidChanged).test(out) && out.includes(`${L.txtUuidWhitelist}, ${L.txtUuidOperator}`) && !out.includes(L.txtUuidBan), `answer: ${JSON.stringify(out)}`)
+      T.assert(!accessList(WL, OLD) && !accessList(OPS, OLD), 'still listed under the old UUID')
+      T.assert(accessList(WL, NEW) && accessList(OPS, NEW)?.level === level, `not listed under the new UUID: ${JSON.stringify(accessList(OPS, NEW))}`)
+      await T.sleep(1100)
+      b = await login(NAME, '127.0.0.220')
+      T.assert(b._client.uuid === NEW, `joined as ${b._client.uuid}`)
+      T.send(b, '/time set 1500')
+      await T.expect(b, /Set the time to 1500/)
+      // Control: la lista blanca está activa
+      const no = await T.join('NotListed', '127.0.0.221')
+      T.assert(!no.spawned, 'control: the whitelist lets anyone in')
+
+      // Baneado: con otra UUID sigue baneado
+      await T.rcon(`ban ${NAME} testing`)
+      await T.waitGone(NAME)
+      out = await T.rcon(`directauth uuid ${NAME} ${NEW2}`)
+      T.assert(out.includes(L.txtUuidBan), `answer: ${JSON.stringify(out)}`)
+      T.assert(!accessList(BANS, NEW) && accessList(BANS, NEW2)?.reason === 'testing', 'the ban did not move')
+      const banned = await T.join(NAME, '127.0.0.220')
+      T.assert(!banned.spawned, 'got rid of the ban by changing UUID')
+      // Sin nada en las listas, no se dice nada de ellas
+      const PLAIN = NAME + '2'
+      await T.rcon('whitelist off')
+      b = await register(PLAIN, '127.0.0.222')
+      out = await T.rcon(`directauth uuid ${PLAIN} ${crypto.randomUUID()}`)
+      T.assert(T.re(L.msgAdminUuidChanged).test(out) && !T.re(L.msgAdminUuidLists).test(out), `answer: ${JSON.stringify(out)}`)
+    } finally {
+      await T.rcon('whitelist off')
+      await T.rcon(`pardon ${NAME}`)
+      await T.rcon(`deop ${NAME}`)
+    }
+  })
+
+  await test('uuid: giving an account the character of another person and undoing it leaves each one with their own list entries', async () => {
+    const FOO = process.env.UNDOFOO || 'UndoFoo'; const BAR = process.env.UNDOBAR || 'UndoBar'
+    const F = T.offlineUUID(FOO); const B = T.offlineUUID(BAR)
+    const uuid = async (target) => {
+      const out = await T.rcon(`directauth uuid ${BAR} ${target}`)
+      T.assert(T.re(L.msgAdminUuidChanged).test(out), `uuid not set: ${out}`)
+      return out
+    }
+    const same = (file, id, before, what) => T.assert(JSON.stringify(accessList(file, id)) === JSON.stringify(before), `${what}: ${JSON.stringify(accessList(file, id))}, before ${JSON.stringify(before)}`)
+    await logout(await register(FOO, '127.0.0.232'))
+    await logout(await register(BAR, '127.0.0.233'))
+    await T.rcon(`whitelist add ${FOO}`)
+    await T.rcon(`op ${FOO}`)
+    await T.rcon(`ban ${BAR} bar_ban`)
+    const op = accessList(OPS, F); const white = accessList(WL, F)
+    T.assert(op?.name === FOO && white?.name === FOO && accessList(BANS, B), 'setup: not listed')
+    try {
+      let out = await uuid(F)
+      T.assert(out.includes(L.txtUuidBan) && !out.includes(L.txtUuidOperator) && !out.includes(L.txtUuidWhitelist), `answer: ${out}`)
+      same(OPS, F, op, 'operator entry of Foo'); same(WL, F, white, 'whitelist entry of Foo')
+      T.assert(accessList(BANS, F)?.name === BAR, 'the banned account got rid of its ban')
+      let b = await T.join(BAR, '127.0.0.233')
+      T.assert(!b.spawned, 'the banned account joined with the other character')
+
+      await uuid('offline')
+      same(OPS, F, op, 'operator entry of Foo after the undo'); same(WL, F, white, 'whitelist entry of Foo after the undo')
+      T.assert(!accessList(OPS, B) && !accessList(WL, B), 'Bar ended up in the lists of Foo')
+      T.assert(!accessList(BANS, F), 'the ban of Bar stayed on Foo')
+      T.assert(accessList(BANS, B)?.reason === 'bar_ban', 'the ban of Bar was lost')
+      b = await T.join(BAR, '127.0.0.233')
+      T.assert(!b.spawned, 'the banned account joined after the undo')
+      // Control: Foo entra y sigue siendo operador
+      await T.sleep(1100)
+      const foo = await login(FOO, '127.0.0.232')
+      T.send(foo, '/time set 1700')
+      await T.expect(foo, /Set the time to 1700/)
+      await logout(foo)
+
+      // Si cada uno tiene sus entradas, tampoco se tocan: Bar no pierde la suya ni refuerza la de Foo
+      await T.rcon(`pardon ${BAR}`)
+      T.assert(!accessList(BANS, B), 'setup: Bar still banned')
+      await T.rcon(`datest op ${BAR} ${B} 4 true`)
+      await T.rcon(`datest op ${FOO} ${F} 2 false`)
+      await T.rcon(`datest ban ${FOO} ${F} 24 foo_ban`)
+      await T.rcon(`datest ban ${BAR} ${B} 0 bar_ban`)
+      const before = [accessList(OPS, F), accessList(OPS, B), accessList(BANS, F), accessList(BANS, B)]
+      const intact = (when) => [[OPS, F], [OPS, B], [BANS, F], [BANS, B]].forEach(([file, id], i) => same(file, id, before[i], `${when}, ${file} ${id === F ? FOO : BAR}`))
+      out = await uuid(F)
+      T.assert(!T.re(L.msgAdminUuidLists).test(out), `answer: ${out}`)
+      intact('after giving it')
+      await uuid('offline')
+      intact('after the undo')
+    } finally {
+      for (const [name, id] of [[FOO, F], [BAR, B]]) {
+        await T.rcon(`deop ${name}`)
+        await T.rcon(`pardon ${name}`)
+        T.assert(!accessList(OPS, id) && !accessList(BANS, id), `cleanup: ${name} still listed`)
+      }
+    }
+  })
+
+  await test('uuid: when the account has entries under both UUIDs, the stronger one stays', async () => {
+    const NAME = process.env.MERGE || 'MergeLists'
+    const OLD = T.offlineUUID(NAME)
+    await logout(await register(NAME, '127.0.0.234'))
+    const run = async (from, to, bans) => {
+      const next = crypto.randomUUID()
+      await T.rcon(`datest op ${NAME} ${OLD} ${from[0]} ${from[1]}`)
+      await T.rcon(`datest op ${NAME} ${next} ${to[0]} ${to[1]}`)
+      await T.rcon(`datest ban ${NAME} ${OLD} ${bans[0]} from_old`)
+      await T.rcon(`datest ban ${NAME} ${next} ${bans[1]} from_new`)
+      const out = await T.rcon(`directauth uuid ${NAME} ${next}`)
+      T.assert(T.re(L.msgAdminUuidChanged).test(out), `uuid not set: ${out}`)
+      const result = { op: accessList(OPS, next), ban: accessList(BANS, next), oldOp: accessList(OPS, OLD) }
+      await T.rcon(`directauth uuid ${NAME} offline`)
+      await T.rcon(`deop ${NAME}`)
+      await T.rcon(`pardon ${NAME}`)
+      T.assert(!accessList(OPS, OLD) && !accessList(BANS, OLD), 'cleanup: still listed')
+      return result
+    }
+    let r = await run([4, false], [1, true], [0, 24])
+    T.assert(r.op.level === 4 && r.op.bypassesPlayerLimit === true && !r.oldOp, `operator: ${JSON.stringify(r)}`)
+    T.assert(r.ban.expires === 'forever' && r.ban.reason === 'from_old', `ban: ${JSON.stringify(r.ban)}`)
+    r = await run([1, true], [4, false], [24, 0])
+    T.assert(r.op.level === 4 && r.op.bypassesPlayerLimit === true && !r.oldOp, `operator: ${JSON.stringify(r)}`)
+    T.assert(r.ban.expires === 'forever' && r.ban.reason === 'from_new', `ban: ${JSON.stringify(r.ban)}`)
+    r = await run([2, false], [2, false], [48, 24])
+    T.assert(r.op.level === 2 && r.op.bypassesPlayerLimit === false, `operator: ${JSON.stringify(r.op)}`)
+    T.assert(r.ban.reason === 'from_old', `ban: ${JSON.stringify(r.ban)}`)
+  })
+
+  await test('uuid: with the Mojang player chosen in /online, whitelist and operator follow only once Mojang verifies the join', async () => {
+    const NAME = process.env.PENDLIST || 'PendLists'
+    const OLD = T.offlineUUID(NAME)
+    const ONLINE = crypto.randomUUID()
+    let b = await register(NAME, '127.0.0.223')
+    await T.rcon(`whitelist add ${NAME}`)
+    await T.rcon(`op ${NAME}`)
+    await logout(b)
+    // Como la deja /online al elegir el jugador de Mojang
+    T.db('UPDATE users SET isPremium = 1, onlineUUID = ?, playerUUID = ?, pendingPlayerUUID = ? WHERE username = ?', [ONLINE, OLD, ONLINE, NAME.toLowerCase()], { write: true })
+    const unchanged = (who) => T.assert(accessList(WL, OLD) && accessList(OPS, OLD) && !accessList(WL, ONLINE) && !accessList(OPS, ONLINE), `${who} changed the lists`)
+    await T.rcon('whitelist on')
+    try {
+      T.notPremium(NAME)
+      b = await T.join(NAME, '127.0.0.224')
+      T.assert(!b.spawned, 'joined without Mojang')
+      unchanged('a join without Mojang')
+      const STRANGER = crypto.randomUUID()
+      await T.premium(NAME, STRANGER)
+      b = await T.join(NAME, '127.0.0.224')
+      await T.sleep(500)
+      T.assert(!b.connected, 'another Mojang account stayed connected')
+      unchanged('another Mojang account')
+      T.assert(!accessList(WL, STRANGER) && !accessList(OPS, STRANGER), 'another Mojang account got listed')
+
+      await T.premium(NAME, ONLINE)
+      const logAt = T.serverLogSize()
+      b = await joinOk(NAME, '127.0.0.223')
+      await T.expect(b, L.msgAutoLogin)
+      T.assert(b._client.uuid === ONLINE, `joined as ${b._client.uuid}`)
+      T.send(b, '/time set 1600')
+      await T.expect(b, /Set the time to 1600/)
+      await T.sleep(300)
+      T.assert(accessList(WL, ONLINE) && accessList(OPS, ONLINE), 'lists did not follow the account')
+      T.assert(!accessList(WL, OLD) && !accessList(OPS, OLD), 'still listed under the old UUID')
+      T.assert(/chosen in \/online\); copied from .*whitelist=true, operator=true/.test(T.serverLogSince(logAt)), 'not in the server log')
+    } finally {
+      T.notPremium(NAME)
+      await T.rcon('whitelist off')
+      await T.rcon(`deop ${NAME}`)
+    }
   })
 
   // ========== Config ==========
@@ -1627,6 +2268,29 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     T.assert(T.near(await T.posOf('Own'), [33.5, -60, 33.5]), `owner not restored: ${await T.posOf('Own')}`)
   })
 
+  await test('duplicate login from the same IP does not inherit the session of the player it kicks', async () => {
+    const NAME = process.env.DUPIP || 'OwnSameIp'
+    let owner = await register(NAME, '127.0.0.225')
+    // Control: sin duplicado, la sesión se guarda al salir
+    await T.quit(owner)
+    await T.waitGone(NAME)
+    owner = await joinOk(NAME, '127.0.0.225')
+    await T.expect(owner, L.msgSessionRestored)
+    const second = await joinOk(NAME, '127.0.0.225')
+    await T.expectKick(owner, /.*/)
+    await T.expect(second, L.msgLoginRequest)
+    await T.expectNo(second, L.msgSessionRestored, 500)
+    T.send(second, '/me jailed_dup')
+    await T.expect(second, L.msgUseCommands)
+    T.send(second, `/login ${PW}`)
+    await T.expect(second, L.msgAuthenticated)
+    // Y no queda anotado para después: al salir él, su sesión sí se guarda
+    await T.quit(second)
+    await T.waitGone(NAME)
+    const back = await joinOk(NAME, '127.0.0.225')
+    await T.expect(back, L.msgSessionRestored)
+  })
+
   await test('positions file: never-played players are not stored, jailed players are', async () => {
     const POSCHK = 'PosChk' + crypto.randomBytes(2).toString('hex')
     const jailed = await register(POSCHK, '127.0.0.' + (80 + Math.floor(Math.random() * 100)))
@@ -1702,6 +2366,103 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
     T.assert(T.near(after.Pos, [297.5, 70, 297.5], 0.5), `saved after /login: ${after.Pos}`)
     await T.rcon('kill @e[type=armor_stand,tag=hideTest]')
     await T.rcon('execute in minecraft:the_nether run forceload remove 288 288 304 304')
+  })
+
+  await test('hidden join: for other mods, a player hidden from another dimension never left it (per-dimension inventories)', async () => {
+    const NAME = process.env.DIMEV || 'DimEv'
+    // Los eventos de cambio de dimensión que han visto las demás mods desde la última vez
+    let seen = 0
+    const events = async () => {
+      const all = await T.datestLog(NAME)
+      const fresh = all.slice(seen)
+      seen = all.length
+      return fresh.join(' ')
+    }
+    const expectEvents = async (what, expected) => {
+      const got = await events()
+      T.assert(got === expected, `${what}: expected [${expected}], got [${got}]`)
+    }
+    const goTo = async (dim) => {
+      await T.rcon(`execute in ${dim} run tp ${NAME} 330.5 101 330.5`)
+      await T.sleep(1000)
+    }
+    const login = async (b) => {
+      T.send(b, `/login ${PW}`)
+      await T.expect(b, L.msgAuthenticated)
+      await T.sleep(1000)
+    }
+    for (const dim of ['minecraft:overworld', 'minecraft:the_end']) {
+      await T.rcon(`execute in ${dim} run forceload add 330 330`)
+      for (let i = 0; i < 100 && !/Successfully/.test(await T.rcon(`execute in ${dim} run fill 327 100 327 333 100 333 minecraft:obsidian`)); i++) await T.sleep(100)
+    }
+    let b = await register(NAME, '127.0.0.228')
+    await goTo('minecraft:the_end')
+    await expectEvents('control: a normal trip', 'travel:overworld>the_end changed:overworld>the_end')
+
+    // Alguien entra con su nombre y se va; luego el dueño, por la jaula
+    await logout(b)
+    b = await joinOk(NAME, '127.0.0.229')
+    await T.expect(b, L.msgLoginRequest)
+    await T.sleep(500)
+    await T.quit(b)
+    await T.waitGone(NAME)
+    b = await joinOk(NAME, '127.0.0.228')
+    await T.expect(b, L.msgLoginRequest)
+    await T.sleep(500)
+    await expectEvents('in the jail', '')
+    await login(b)
+    T.assert((await T.dimOf(NAME)) === 'minecraft:the_end' && T.near(await T.posOf(NAME), [330.5, 101, 330.5]), `after /login at ${await T.dimOf(NAME)} ${await T.posOf(NAME)}`)
+    await expectEvents('back with /login', 'changed:the_end>the_end')
+    await goTo('minecraft:overworld')
+    await expectEvents('control: the next trip is a normal one', 'travel:the_end>overworld changed:the_end>overworld')
+
+    // Escondido desde el Overworld: ningún evento
+    await logout(b)
+    b = await joinOk(NAME, '127.0.0.228')
+    await T.expect(b, L.msgLoginRequest)
+    await login(b)
+    await expectEvents('hidden from the overworld', '')
+
+    // Algo lo saca de la jaula a otra dimensión (y la jaula lo devuelve): el primer viaje sale de la
+    // suya; desde ahí, las mods ya saben dónde está, y en disco también
+    await goTo('minecraft:the_end')
+    await logout(b)
+    b = await joinOk(NAME, '127.0.0.228')
+    await T.expect(b, L.msgLoginRequest)
+    await T.sleep(500)
+    await events()
+    await T.rcon(`execute in minecraft:the_nether run tp ${NAME} 330.5 101 330.5`)
+    await T.sleep(1500)
+    T.assert((await T.dimOf(NAME)) === 'minecraft:overworld', `the jail did not bring them back: ${await T.dimOf(NAME)}`)
+    await expectEvents('dragged out of the jail', 'travel:overworld>the_nether changed:the_end>the_nether travel:the_nether>overworld changed:the_nether>overworld')
+    await T.rcon('save-all')
+    const saved = await T.playerFile(T.offlineUUID(NAME))
+    T.assert(saved.Dimension === 'minecraft:overworld', `saved in ${saved.Dimension}`)
+    await login(b)
+    T.assert((await T.dimOf(NAME)) === 'minecraft:the_end' && T.near(await T.posOf(NAME), [330.5, 101, 330.5]), `after being dragged and /login at ${await T.dimOf(NAME)} ${await T.posOf(NAME)}`)
+    await expectEvents('back with /login after being dragged', 'travel:overworld>the_end changed:overworld>the_end')
+    for (const dim of ['minecraft:overworld', 'minecraft:the_end']) await T.rcon(`execute in ${dim} run forceload remove 330 330`)
+  })
+
+  await test('hidden join: a player file without statistics (no play time) is hidden too', async () => {
+    const NAME = process.env.HIDE_NS || 'HideNoStats'
+    let b = await register(NAME, '127.0.0.226')
+    await T.rcon(`tp ${NAME} 640 -60 600`)
+    await T.sleep(800)
+    await logout(b)
+    await T.waitGone(NAME)
+    // Como un jugador traído de otro mundo, o con las estadísticas borradas
+    fs.writeFileSync(path.join(T.WORLD, 'stats', `${T.offlineUUID(NAME)}.json`), '{"stats":{},"DataVersion":3955}')
+    b = await joinOk(NAME, '127.0.0.227')
+    await T.expect(b, L.msgLoginRequest)
+    await T.sleep(500)
+    T.assert(T.near(firstPos(b), SPAWN, 2), `first position sent: ${firstPos(b)}`)
+    T.assert(!b.positions.some((p) => T.near([p.x, p.y, p.z], [640.5, -60, 600.5], 20)), 'real position sent')
+    // Control positivo: /login lo devuelve a su sitio
+    T.send(b, `/login ${PW}`)
+    await T.expect(b, L.msgAuthenticated)
+    await T.sleep(800)
+    T.assert(T.near(await T.posOf(NAME), [640.5, -60, 600.5]), `after /login at ${await T.posOf(NAME)}`)
   })
 
   await test('hidden join: grace sessions and Online Mode auto-logins are not hidden (the first position is the real one)', async () => {
@@ -2094,6 +2855,17 @@ const rconTest = async (cmd) => /Test passed/.test(await T.rcon(cmd))
       const after = await T.posOf(NAME)
       T.assert(T.near(after, TP, 1.6), `${NAME}: after /register at ${after}, expected ${TP}`)
       await T.quit(b)
+      await T.waitGone(NAME)
+      // Una cuenta que ya existe con un jugador nuevo: /login tampoco lo saca de donde lo puso la mod
+      await T.rcon(`directauth uuid ${NAME} ${crypto.randomUUID()}`)
+      const again = await joinOk(NAME, IP)
+      await T.expect(again, L.msgLoginRequest)
+      await T.sleep(800)
+      T.send(again, `/login ${PW}`)
+      await T.expect(again, L.msgAuthenticated)
+      await T.sleep(800)
+      T.assert(T.near(await T.posOf(NAME), TP, 1.6), `${NAME}: after /login at ${await T.posOf(NAME)}, expected ${TP}`)
+      await T.quit(again)
     }
   })
 

@@ -47,6 +47,17 @@ function textOf (reason) {
   return strip(String(reason))
 }
 
+/** Lo que se copia al hacer clic en un componente de chat, o null. */
+function clipboardOf (json) {
+  if (json == null || typeof json !== 'object') return null
+  if (json.clickEvent && json.clickEvent.action === 'copy_to_clipboard') return json.clickEvent.value
+  for (const child of json.extra || []) {
+    const found = clipboardOf(child)
+    if (found) return found
+  }
+  return null
+}
+
 const bots = new Set()
 
 /**
@@ -95,7 +106,8 @@ function join (username, ip = '127.0.0.1', { timeout = 20000, options = {}, chan
     })
     bot._client.on('open_window', (p) => bot.windows.push(p.windowId))
     bot._client.on('player_info', (p) => bot.playerInfo.push(p))
-    bot.on('message', (m) => bot.msgs.push(strip(m.toString())))
+    bot.copies = [] // lo que copia al portapapeles un clic en cada mensaje (o null), con el mismo índice que msgs
+    bot.on('message', (m) => { bot.msgs.push(strip(m.toString())); bot.copies.push(clipboardOf(m.json)) })
     bot.on('kicked', (reason) => { bot.kickReason = textOf(reason) })
     // Se guardan para explicar una desconexión sin motivo (ver expectKick)
     bot.on('error', (e) => { bot.lastError = e })
@@ -154,6 +166,24 @@ async function expect (bot, pattern, timeout = 6000) {
     await sleep(50)
   }
   throw new Error(`${bot.username}: expected message ${rx} — got ${JSON.stringify(bot.msgs.slice(bot.mark))}${bot.kickReason ? ' kicked: ' + bot.kickReason : ''}`)
+}
+
+/**
+ * La clave que enseña /2fa (desde la última marca): la copia un clic en el botón y se ve al pasar el
+ * ratón. En el texto no puede estar: el cliente guarda el chat en su log.
+ */
+async function expectSecret (bot, timeout = 6000) {
+  const start = Date.now()
+  while (Date.now() - start < timeout && bot.connected) {
+    const secret = bot.copies.slice(bot.mark).find((c) => /^[A-Z2-7]{32}$/.test(c || ''))
+    if (secret) {
+      const shown = bot.msgs.find((m) => m.replace(/ /g, '').includes(secret))
+      if (shown) throw new Error(`${bot.username}: the 2FA key is in the chat text: "${shown}"`)
+      return secret
+    }
+    await sleep(50)
+  }
+  throw new Error(`${bot.username}: no 2FA key to copy in ${JSON.stringify(bot.msgs.slice(bot.mark))}`)
 }
 
 /** Comprueba que NO llega un mensaje que case durante `ms`. */
@@ -409,7 +439,7 @@ function near (a, b, tol = 1.5) {
 }
 
 module.exports = {
-  RUN, WORLD, CFG_DIR, sleep, strip, lang, re, join, send, expect, expectNo, expectKick, expectConnected,
+  RUN, WORLD, CFG_DIR, sleep, strip, lang, re, join, send, expect, expectSecret, expectNo, expectKick, expectConnected,
   quit, quitAll, waitGone, rcon, closeRcon, db, user, readConfig, setConfig, offlineUUID, serverLogSince, serverLogSize,
   test, summary, assert, posOf, dimOf, countItem, near, verifiesLikeOldVersions, schemaVersion, dbBackups,
   sendPayload, received, datestLog, premium, notPremium, hasJoinedRequests, totpAt, nextCode, wrongCode, playerFile

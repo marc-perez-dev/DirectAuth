@@ -1,6 +1,22 @@
 {
   "_comment": "Mods de las pruebas con mods reales (NeoForge 1.21.1), fijadas a la versi\u00f3n revisada. run.js las descarga en build/mod-cache y comprueba el sha512. side: both, client o server; requires: dependencias obligatorias.",
   "mods": {
+    "dimswap": {
+      "version": "1.0.0",
+      "file": "dimswap-1.0.0.jar",
+      "url": "https://cdn.modrinth.com/data/OwABkYVR/versions/3KD6FSQY/dimswap-1.0.0.jar",
+      "sha512": "2589b1ed75fed7890ef60ec0315e720ae587e33f5fcc52d62501ca67fc88a06ffa6ae934c7d44ed027be497f3cd6103b8b37d29cc0f844b33fc125ee9cac8d04",
+      "side": "server",
+      "requires": []
+    },
+    "custom-worlds": {
+      "version": "1.1.2",
+      "file": "customworlds-neoforge-1.1.2.jar",
+      "url": "https://cdn.modrinth.com/data/DR117uDO/versions/7PqiSf0s/customworlds-neoforge-1.1.2.jar",
+      "sha512": "b3a5ab474292b1a496d82e1756aa13bf289ea0a9ab253d42fa97dd7a9df4870784dff1f6e2328e3360e28cdc834c243e92070999347726213dcb8e0769727c4b",
+      "side": "server",
+      "requires": []
+    },
     "neo-origins": {
       "version": "v2.2.30+1.21.1",
       "file": "neoorigins-2.2.30+1.21.1.jar",
@@ -269,6 +285,34 @@
   "scenarios": {
     "baseline": {
       "mods": []
+    },
+    "dimswap": {
+      "mods": [
+        "dimswap"
+      ],
+      "serverFiles": {
+        "config/dimswap.json": "{\"groups\":{\"default\":[\"minecraft:overworld\",\"minecraft:the_nether\"],\"other\":[\"minecraft:the_end\"]},\"save\":{},\"aliases\":[]}"
+      },
+      "restarts": true,
+      "capture": {
+        "dimension": "minecraft:the_end",
+        "x": 1234.5,
+        "z": -5678.5
+      }
+    },
+    "custom-worlds": {
+      "mods": [
+        "custom-worlds"
+      ],
+      "serverSetup": [
+        "cw create iso FLAT"
+      ],
+      "restarts": true,
+      "capture": {
+        "dimension": "customworlds:iso",
+        "x": 1234.5,
+        "z": -5678.5
+      }
     },
     "neo-origins": {
       "mods": [

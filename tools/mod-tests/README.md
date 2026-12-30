@@ -19,7 +19,7 @@ mod, and first-join teleports.
   checked against the sha512 in `mods.json`.
 - The Minecraft EULA accepted, either for the smoke test (`runs/smoke-test/eula.txt`) or here:
   `mkdir -p runs/mod-tests && echo eula=true > runs/mod-tests/eula.txt` (from the repo root).
-- Ports 25570 (game) and 25580 (RCON) free on `127.0.0.1`.
+- Ports 25570 (game), 25571 (`capture.js`) and 25580 (RCON) free on `127.0.0.1`.
 
 ## Usage
 
@@ -71,6 +71,15 @@ Each scenario plays one account, `ModTester`, through several sessions with the 
 | `welcome-screen` | Welcome Screen | Client-only screen: it can be closed with Esc to register |
 | `starter-kit` | Starter Kit | Kit choice screen (needs a timed client handshake), choosing a kit |
 | `female-gender` | Female Gender | Appearance sync |
+| `dimswap` | DimSwap | One inventory per dimension (see below), in the End |
+| `custom-worlds` | Custom Worlds | The same, in a world created with `/cw` |
+
+The per-dimension inventory scenarios (`DimensionInventories`) follow other steps. The player leaves
+from the other dimension and comes back through the jail five times: directly, after one impostor
+visit, after two, and with the server crashing right after an autosave or stopping while they are in
+the jail. Both inventories and the place must be intact each time. The client connects through a proxy
+(`capture.js`) that looks for the real dimension and coordinates in every packet sent before `/login`;
+its positive control is finding them after `/login`.
 
 ## Limitations
 
@@ -84,8 +93,9 @@ from the client's copy of the jar. Rendering accessories is not part of what the
 
 | File | What it does |
 |---|---|
-| `mods.json` | Mods (pinned version, URL, sha512, side, required mods) and scenarios: `mods`, `serverMemory`/`clientMemory`, `serverProperties`, `serverFiles` (written before the first start), `firstBoot` (edits after a first start that generates the mods' configs: `replace`, `copy`, `delete`, `write`), `clientJvmArgs`. A mod's `clientPatch` removes mixins from the client's copy of its jar. |
+| `mods.json` | Mods (pinned version, URL, sha512, side, required mods) and scenarios: `mods`, `serverMemory`/`clientMemory`, `serverProperties`, `serverFiles` (written before the first start), `firstBoot` (edits after a first start that generates the mods' configs: `replace`, `copy`, `delete`, `write`), `clientJvmArgs`, `restarts` (start the server again when the scenario stops or crashes it), `capture` (the place that must not reach the client before `/login`). A mod's `clientPatch` removes mixins from the client's copy of its jar. |
 | `run.js` | Downloads the mods, builds, prepares the server and client directories, runs each scenario and prints the checks. |
+| `capture.js` | Proxy between the client and the server for the scenarios with `capture`. |
 | `src/main/java/.../ClientDriver.java` | Drives the client: connect, disconnect, commands, chat, screens, mod packets, RCON, results. |
 | `src/main/java/.../ServerCommands.java`, `checks/` | `/mt <check> <player>`: mod state read on the server (party size, race, altar...). Each mod's checks load only when the mod is installed. |
 | `src/main/java/.../scenarios/` | One class per scenario (`neo-origins` → `NeoOrigins`). |
