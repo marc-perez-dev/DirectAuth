@@ -1,11 +1,14 @@
 package com.marcp.directauth.data;
 
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.portal.DimensionTransition;
+import net.minecraft.world.phys.Vec3;
 
 public class StoredLocation {
     public String dimension;
@@ -17,6 +20,12 @@ public class StoredLocation {
     public int foodLevel;
     public float saturation;
     public int fireTicks;
+    // Lo que llevaba caído (0 en ficheros de versiones anteriores, que no lo guardaban)
+    public float fallDistance;
+    // Reapareció en la jaula sin haberse identificado (murió antes de salir): su sitio no son estas
+    // coordenadas (el spawn del mundo), sino su cama o su nexo, que no se tocan hasta que se
+    // identifica. Una versión anterior no lo conoce y lo deja en las coordenadas.
+    public boolean respawned;
 
     public StoredLocation(String dimension, double x, double y, double z, float yRot, float xRot, 
                           float health, int foodLevel, float saturation, int fireTicks) {
@@ -39,16 +48,47 @@ public class StoredLocation {
 
     /** El estado del jugador con otra posición (la real de un jugador escondido en el spawn, ver HiddenPositions). */
     public static StoredLocation fromPlayerAt(ServerPlayer player, String dimension, double x, double y, double z, float yRot, float xRot) {
-        return new StoredLocation(
+        StoredLocation location = new StoredLocation(
             dimension, x, y, z, yRot, xRot,
             player.getHealth(),           // Guardar Vida
             player.getFoodData().getFoodLevel(), // Guardar Hambre
             player.getFoodData().getSaturationLevel(),
             player.getRemainingFireTicks() // Guardar Fuego
         );
+        location.fallDistance = player.fallDistance;
+        return location;
     }
-    
-    public void teleportPlayer(ServerPlayer player) {
+
+    /** Un jugador que acaba de reaparecer en la jaula (ver {@link #respawned}). */
+    public static StoredLocation respawnedInJail(ServerPlayer player) {
+        StoredLocation location = fromPlayer(player);
+        location.respawned = true;
+        return location;
+    }
+
+    /** Lleva al jugador, ya autenticado, a su sitio: esta posición o, si reapareció en la jaula, su punto de reaparición. */
+    public void restore(ServerPlayer player) {
+        if (this.respawned) {
+            sendToRespawnPoint(player);
+        } else {
+            teleportPlayer(player);
+        }
+    }
+
+    /**
+     * Con las reglas de vanilla (que ya aplican al estar autenticado, ver MixinServerPlayerRespawn):
+     * el nexo necesita carga y la gasta, y una cama o un nexo que ya no existe manda al spawn del mundo.
+     */
+    private static void sendToRespawnPoint(ServerPlayer player) {
+        DimensionTransition respawn = player.findRespawnPositionAndUseSpawnBlock(false, DimensionTransition.DO_NOTHING);
+        if (respawn.missingRespawnBlock()) {
+            player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.NO_RESPAWN_BLOCK_AVAILABLE, 0.0F));
+        }
+        Vec3 pos = respawn.pos();
+        player.teleportTo(respawn.newLevel(), pos.x, pos.y, pos.z, respawn.yRot(), respawn.xRot());
+    }
+
+    private void teleportPlayer(ServerPlayer player) {
         ResourceKey<Level> dimKey = ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse(this.dimension));
         ServerLevel targetLevel = player.getServer().getLevel(dimKey);
         
@@ -65,10 +105,12 @@ public class StoredLocation {
             player.getFoodData().setFoodLevel(this.foodLevel);
             player.getFoodData().setSaturation(this.saturation);
             
-            // 3. Restaurar fuego (Si se estaba quemando, se seguirá quemando)
-            if (this.fireTicks > 0) {
-                player.setRemainingFireTicks(this.fireTicks);
-            }
+            // 3. Restaurar fuego (si se estaba quemando, se seguirá quemando; si no, el fuego que
+            // le haya prendido algo en la jaula no se queda)
+            player.setRemainingFireTicks(this.fireTicks);
+
+            // 4. Restaurar la caída (si salió cayendo, sigue cayendo desde donde empezó)
+            player.fallDistance = this.fallDistance;
         }
     }
 }

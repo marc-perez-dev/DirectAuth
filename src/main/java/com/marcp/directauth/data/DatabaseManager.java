@@ -48,7 +48,14 @@ public class DatabaseManager {
     });
 
     /** Resultado de un intento de registro. */
-    public enum RegistrationResult { OK, ALREADY_REGISTERED, IP_LIMIT_REACHED }
+    public enum RegistrationResult { OK, ALREADY_REGISTERED, IP_LIMIT_REACHED, CHARACTER_TAKEN }
+
+    /**
+     * Lo que hace falta para dejar pasar un login.
+     * @param user la cuenta, o null si no está registrada.
+     * @param playedBy la OTRA cuenta a la que pertenece el jugador que se cargaría, o null.
+     */
+    public record LoginData(UserData user, String playedBy) {}
 
     /** Resultado de cambiar la UUID con la que juega una cuenta. */
     public enum UuidChange { UPDATED, NOT_FOUND, ALREADY_PREMIUM, IN_USE }
@@ -266,6 +273,21 @@ public class DatabaseManager {
     }
 
     /**
+     * La cuenta y, si el login le daría la UUID offline de su nombre (no hay cuenta, o no tiene
+     * otra guardada), si ese jugador es de otra cuenta: un admin se lo dio con /directauth uuid.
+     * Tener cuenta no basta para abrirlo, porque la UUID offline depende de las mayúsculas y la
+     * cuenta no: quien registra "foo" podría entrar después como "Foo". Una UUID guardada en la
+     * propia cuenta es suya (nadie guarda la de otra: ver setPlayerUUIDAsync).
+     */
+    public CompletableFuture<LoginData> getLoginAsync(String username, String offlineUUID) {
+        return submit(() -> {
+            UserData user = getUser(username);
+            boolean ownUUID = user != null && user.getJoinUUID() != null;
+            return new LoginData(user, ownUUID ? null : accountPlayingWith(offlineUUID, username));
+        });
+    }
+
+    /**
      * Cambia solo el Modo Online (sin tocar la contraseña, para no pisar un cambio concurrente).
      * @param playerUUID UUID con la que seguirá jugando la cuenta (ver UserData).
      * @return true si la cuenta existía y se actualizó.
@@ -345,8 +367,8 @@ public class DatabaseManager {
     }
 
     /**
-     * Activa el Modo Online tras la elección del jugador en /online, solo si la cuenta sigue sin él
-     * y ninguna otra cuenta juega con la UUID elegida.
+     * Activa el Modo Online desde /online, solo si la cuenta sigue sin él y ninguna otra cuenta
+     * juega con la UUID con la que se queda.
      * @param pendingPlayerUUID la UUID elegida si cambia (se aplica al entrar con Mojang), o null.
      */
     public CompletableFuture<UuidChangeResult> enableOnlineModeAsync(String username, String onlineUUID, String playerUUID, String pendingPlayerUUID) {
@@ -471,18 +493,24 @@ public class DatabaseManager {
         }
     }
 
-    /** Comprobación previa (sin escribir) para no gastar un hash en registros que se van a rechazar. */
-    public CompletableFuture<RegistrationResult> checkRegistrationAsync(String username, String ip, int maxAccountsPerIP) {
-        return submit(() -> checkRegistration(username, ip, maxAccountsPerIP));
+    /**
+     * Comprobación previa (sin escribir) para no gastar un hash en registros que se van a rechazar.
+     * @param playerUUID ver {@link #registerUserAsync}.
+     */
+    public CompletableFuture<RegistrationResult> checkRegistrationAsync(String username, String playerUUID, String ip, int maxAccountsPerIP) {
+        return submit(() -> checkRegistration(username, playerUUID, ip, maxAccountsPerIP));
     }
 
     /**
      * Registra la cuenta si sigue cumpliendo las condiciones. La comprobación y el INSERT se
-     * ejecutan en la misma tarea del hilo de la DB, así que no hay carrera entre registros.
+     * ejecutan en la misma tarea del hilo de la DB, así que no hay carrera entre registros, ni con
+     * un admin que le dé a otra cuenta el jugador de quien se está registrando.
+     * @param playerUUID la UUID offline con la que está conectado, que no puede ser de otra cuenta;
+     *                   null = no se comprueba (no se la dio DirectAuth: servidor en online-mode).
      */
-    public CompletableFuture<RegistrationResult> registerUserAsync(String username, String passwordHash, String ip, int maxAccountsPerIP) {
+    public CompletableFuture<RegistrationResult> registerUserAsync(String username, String playerUUID, String passwordHash, String ip, int maxAccountsPerIP) {
         return submit(() -> {
-            RegistrationResult check = checkRegistration(username, ip, maxAccountsPerIP);
+            RegistrationResult check = checkRegistration(username, playerUUID, ip, maxAccountsPerIP);
             if (check != RegistrationResult.OK) return check;
 
             String sql = "INSERT INTO users(username, passwordHash, isPremium, onlineUUID, registrationIp) VALUES(?,?,0,NULL,?)";
@@ -498,8 +526,9 @@ public class DatabaseManager {
 
     // --- Implementación síncrona (solo desde dbExecutor) ---
 
-    private RegistrationResult checkRegistration(String username, String ip, int maxAccountsPerIP) throws SQLException {
+    private RegistrationResult checkRegistration(String username, String playerUUID, String ip, int maxAccountsPerIP) throws SQLException {
         if (userExists(username)) return RegistrationResult.ALREADY_REGISTERED;
+        if (playerUUID != null && accountPlayingWith(playerUUID, username) != null) return RegistrationResult.CHARACTER_TAKEN;
         if (countAccountsByIP(ip) >= maxAccountsPerIP) return RegistrationResult.IP_LIMIT_REACHED;
         return RegistrationResult.OK;
     }

@@ -94,7 +94,7 @@ public final class PlayerRestrictionHandler {
 
     /**
      * Las restricciones con callback de Fabric API se registran aquí. Las que no tienen (curarse,
-     * recoger objetos y experiencia, montar, atacar, comandos, daño) las aplican mixins con
+     * recoger objetos y experiencia, montar, atacar, comandos, daño, efectos dañinos) las aplican mixins con
      * isRestricted (o los métodos on* de esta clase), en el mismo punto en el que NeoForge dispara
      * sus eventos.
      */
@@ -179,6 +179,9 @@ public final class PlayerRestrictionHandler {
             id -> new Anchor(player.level().dimension(), player.position()));
 
         player.setDeltaMovement(Vec3.ZERO);
+        // Volver al ancla no la pone a cero: con un hueco bajo el spawn, cada caída se sumaría y lo
+        // mataría al tocar el suelo fuera de la jaula. La que traía está en su StoredLocation.
+        player.resetFallDistance();
 
         Vec3 pos = anchor.position();
         if (player.level().dimension() != anchor.dimension()) {
@@ -207,7 +210,9 @@ public final class PlayerRestrictionHandler {
 
     /**
      * Daño ya reducido por armadura y efectos, antes de gastar los corazones de absorción
-     * (Player.actuallyHurt, MixinPlayerDamage): como LivingDamageEvent.Pre de NeoForge.
+     * (Player.actuallyHurt, MixinPlayerDamage): como LivingDamageEvent.Pre de NeoForge. Es un
+     * respaldo, por si otra mod hace daño sin pasar por isInvulnerableTo, donde el mismo mixin
+     * rechaza el golpe entero.
      */
     public static float onDamage(Object entity, float damage) {
         return isNotAuth(entity) ? 0 : damage;

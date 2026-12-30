@@ -1,8 +1,13 @@
 package com.marcp.directauth.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.marcp.directauth.DirectAuth;
 import com.marcp.directauth.auth.AuthTasks;
+import com.marcp.directauth.auth.AutoLogin;
+import com.marcp.directauth.auth.LoginManager;
 import com.marcp.directauth.auth.MojangVerifiedConnection;
+import com.marcp.directauth.data.AccessLists;
 import com.marcp.directauth.data.UserData;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.core.UUIDUtil;
@@ -12,6 +17,7 @@ import net.minecraft.network.protocol.login.ClientboundHelloPacket;
 import net.minecraft.network.protocol.login.ServerboundHelloPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerLoginPacketListenerImpl;
+import net.minecraft.server.players.PlayerList;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -52,15 +58,26 @@ public abstract class MixinServerLoginPacketListenerImpl {
             ci.cancel();
 
             // 2. Iniciamos la búsqueda asíncrona (Hilo de la DB)
-            DirectAuth.getDatabase().getUserAsync(username).whenCompleteAsync((data, error) -> {
+            String offlineUUID = UUIDUtil.createOfflinePlayerUUID(username).toString();
+            DirectAuth.getDatabase().getLoginAsync(username, offlineUUID).whenCompleteAsync((login, error) -> {
                 if (error != null) {
                     DirectAuth.LOGGER.error("DirectAuth: Could not load account data for {}", username, error);
                     this.disconnect(Component.literal(DirectAuth.getConfig().getLang().errInternal));
                     return;
                 }
 
+                // El jugador que cargaría es de otra cuenta: fuera aquí, antes de que vanilla eche
+                // a quien esté jugando con él. Al dueño de una partida local vanilla le da su propio
+                // perfil, no el offline de su nombre.
+                GameProfile owner = this.server.getSingleplayerProfile();
+                if (login.playedBy() != null && !(owner != null && username.equalsIgnoreCase(owner.getName()))) {
+                    DirectAuth.LOGGER.warn("DirectAuth: Rejected login of {}: its player {} now belongs to the account {}", username, offlineUUID, login.playedBy());
+                    this.disconnect(Component.literal(DirectAuth.getConfig().getLang().errCharacterTaken));
+                    return;
+                }
+
                 // 3. Guardamos en caché (incluido el marcador de "no existe")
-                DirectAuth.getLoginManager().addPreLoadedData(username, data);
+                DirectAuth.getLoginManager().addPreLoadedData(username, login.user());
 
                 // 4. Marcamos que ya tenemos los datos
                 this.directAuth$isDataPreloaded = true;
@@ -154,6 +171,53 @@ public abstract class MixinServerLoginPacketListenerImpl {
         GameProfile accountProfile = new GameProfile(accountUUID, profile.getName());
         accountProfile.getProperties().putAll(profile.getProperties()); // Skin
         return accountProfile;
+    }
+
+    /**
+     * Cuenta del Modo Online, pero Mojang ha confirmado a otra persona (alguien que ahora usa ese
+     * nombre): entraría con su propia UUID de Mojang, que puede ser el jugador de otra cuenta.
+     * ConnectionHandler lo echaría ya dentro del mundo; aquí, antes de que vanilla eche a nadie.
+     */
+    @Inject(method = "verifyLoginAndFinishConnectionSetup", at = @At("HEAD"), cancellable = true)
+    private void directAuth$rejectOtherMojangAccount(GameProfile profile, CallbackInfo ci) {
+        if (this.server.usesAuthentication() || DirectAuth.getLoginManager() == null || this.requestedUsername == null) return;
+        if (AutoLogin.isLocalOwner(this.server, profile, this.connection)) return;
+        UserData data = DirectAuth.getLoginManager().peekPreLoadedData(this.requestedUsername);
+        if (data == null || !data.isPremium() || AutoLogin.mojangConfirmed(data, AutoLogin.mojangUUID(this.connection))) return;
+        this.disconnect(Component.literal(DirectAuth.getConfig().getLang().msgPremiumError));
+        ci.cancel();
+    }
+
+    /**
+     * Primera entrada con el jugador elegido en /online: la lista blanca, los operadores y los
+     * baneos van por UUID, y vanilla los comprueba aquí mismo, antes de que ConnectionHandler le dé
+     * a la cuenta la UUID elegida. Solo si Mojang acaba de confirmar en ESTA conexión al dueño de la
+     * cuenta de Minecraft: hasta entonces la elección no cambia ninguna lista. Hilo del servidor.
+     */
+    @Inject(method = "verifyLoginAndFinishConnectionSetup", at = @At("HEAD"))
+    private void directAuth$copyAccessToChosenPlayer(GameProfile profile, CallbackInfo ci) {
+        if (this.server.usesAuthentication() || DirectAuth.getLoginManager() == null || this.requestedUsername == null) return;
+        UserData data = DirectAuth.getLoginManager().peekPreLoadedData(this.requestedUsername);
+        if (data == null || !data.isPremium() || data.getPendingPlayerUUID() == null) return;
+        if (!AutoLogin.mojangConfirmed(data, AutoLogin.mojangUUID(this.connection))) return;
+        if (!data.getPendingPlayerUUID().equalsIgnoreCase(profile.getId().toString())) return;
+        AccessLists.copyToChosenPlayer(this.server, data, profile);
+    }
+
+    /**
+     * Apunta desde qué IP llega quien va a echar al jugador conectado con su misma UUID: al salir
+     * ese jugador, LoginManager.pauseSession decide si le deja sesión de gracia.
+     */
+    @WrapOperation(method = "verifyLoginAndFinishConnectionSetup", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/server/players/PlayerList;disconnectAllPlayersWithProfile(Lcom/mojang/authlib/GameProfile;)Z"))
+    private boolean directAuth$recordDuplicateLogin(PlayerList playerList, GameProfile profile, Operation<Boolean> original) {
+        LoginManager loginManager = DirectAuth.getLoginManager();
+        if (loginManager == null) return original.call(playerList, profile);
+        // Antes de echarlo: puede salir dentro de la propia llamada
+        loginManager.duplicateLoginStarted(profile.getId(), AutoLogin.ipAddress(this.connection));
+        boolean kicked = original.call(playerList, profile);
+        if (!kicked) loginManager.duplicateLoginCancelled(profile.getId());
+        return kicked;
     }
 
     // Shadow del método handleHello para poder llamarlo recursivamente

@@ -23,7 +23,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 
 /**
@@ -197,10 +200,15 @@ public class TwoFactorCommand {
             : policy() == TwoFactorPolicy.OPS ? lang.msgTwoFactorScanRequiredOps
             : lang.msgTwoFactorScanRequired;
         send(player, instruction);
-        player.sendSystemMessage(Component.literal(Totp.formatSecret(secret)).withStyle(style -> style
+        // La clave no va en el texto: el cliente guarda en su log cada línea del chat (no lo que se
+        // copia al hacer clic ni lo que sale al pasar el ratón)
+        Component hover = Component.literal(Totp.formatSecret(secret)).withStyle(ChatFormatting.AQUA)
+            .append(Component.literal("\n" + lang.txtTwoFactorCopyKeyHover).withStyle(ChatFormatting.GRAY));
+        player.sendSystemMessage(Component.literal(lang.btnTwoFactorCopyKey).withStyle(style -> style
             .withColor(ChatFormatting.AQUA)
+            .withUnderlined(true)
             .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, secret))
-            .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(lang.txtTwoFactorKeyHover)))));
+            .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hover))));
     }
 
     /** Nombre con el que la app muestra la cuenta: el de la config o, si no hay, el MOTD sin formato. */
@@ -378,7 +386,23 @@ public class TwoFactorCommand {
         String trustedIp = config.twoFactorTrustIpDays > 0 ? player.getIpAddress() : null;
         Long trustedUntil = trustedIp != null ? now + config.twoFactorTrustIpDays * 86_400_000L : null;
         String username = player.getGameProfile().getName();
-        AuthTasks.finish(player, DirectAuth.getDatabase().enableTwoFactorAsync(username, secret, step, trustedIp, trustedUntil), (p, enabled) -> {
+        MinecraftServer server = player.getServer();
+        UUID confirmerId = player.getUUID();
+        ServerGamePacketListenerImpl confirmerConnection = player.connection;
+        CompletableFuture<Boolean> enabling = DirectAuth.getDatabase().enableTwoFactorAsync(username, secret, step, trustedIp, trustedUntil);
+
+        // Lo que ya estuviera dentro de la cuenta entró sin el código: fuera las sesiones de gracia
+        // y las demás conexiones (otras variantes de mayúsculas), y una que aún está entrando
+        // tampoco usa la cuenta que leyó sin verificación en dos pasos. Como en /changepassword,
+        // aunque quien la activó se haya desconectado mientras tanto.
+        enabling.thenAcceptAsync(enabled -> {
+            if (!enabled) return;
+            ServerPlayer keep = server.getPlayerList().getPlayer(confirmerId);
+            if (keep != null && keep.connection != confirmerConnection) keep = null;
+            AuthTasks.revokeAccountAccess(server, username, keep, lang().msgTwoFactorSetupRaceKick);
+        }, AuthTasks.onServerThread(server));
+
+        AuthTasks.finish(player, enabling, (p, enabled) -> {
             LoginManager loginManager = DirectAuth.getLoginManager();
             loginManager.clearSetupSecret(p);
             QrMap.hide(p);
@@ -394,9 +418,6 @@ public class TwoFactorCommand {
                 return;
             }
             send(p, lang().msgTwoFactorEnabled);
-            // Otra conexión de la cuenta que aún está entrando la leyó sin verificación en dos
-            // pasos: que no entre por Mojang sin el código (vuelve a leerla o tiene que reconectar)
-            loginManager.getAndRemovePreLoadedData(username);
             // Si era obligatoria para salir de la jaula, ahora termina su login
             BiConsumer<ServerPlayer, Boolean> finish = loginManager.takeRequiredSetup(p);
             if (finish != null) finish.accept(p, true);
@@ -460,10 +481,12 @@ public class TwoFactorCommand {
 
     /**
      * La cuenta ya no tiene verificación en dos pasos: se olvida el secreto que alguna de sus
-     * conexiones estuviera configurando. Hilo del servidor.
+     * conexiones estuviera configurando, y a una que aún está entrando no se le pedirá un código
+     * del secreto que leyó antes. Hilo del servidor.
      */
     public static void accountLostTwoFactor(MinecraftServer server, String username) {
         LoginManager loginManager = DirectAuth.getLoginManager();
+        loginManager.preLoadedLostTwoFactor(username);
         for (ServerPlayer connection : AuthTasks.playersOfAccount(server, username)) {
             // Quien tenía que activarla sigue con su QR (y con el mismo secreto)
             if (!loginManager.isSetupRequired(connection)) loginManager.clearSetupSecret(connection);

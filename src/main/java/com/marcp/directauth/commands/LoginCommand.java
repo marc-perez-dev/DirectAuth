@@ -14,9 +14,6 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
-import net.minecraft.world.level.portal.DimensionTransition;
-import net.minecraft.world.phys.Vec3;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -173,29 +170,25 @@ public class LoginCommand {
         });
     }
 
+    /**
+     * El paso final de todas las entradas (/login, /register, el código, Mojang, sesión de gracia y
+     * el dueño de una partida local): autentica al jugador, lo lleva a su sitio y levanta la jaula.
+     * Su sitio es la posición que se le guardó o, solo si reapareció en la jaula, su punto de
+     * reaparición. A quien no tiene ninguna guardada (nunca había jugado) no se le mueve: está en el
+     * spawn, o donde lo haya puesto otra mod en su primera entrada.
+     */
+    public static void enterGame(ServerPlayer player) {
+        // Antes que nada: el punto de reaparición solo se busca para un jugador autenticado
+        DirectAuth.getLoginManager().setAuthenticated(player, true);
+        DirectAuth.getPositionManager().restorePosition(player);
+        PlayerRestrictionHandler.release(player);
+    }
+
     private static void finishLogin(ServerPlayer player, String username, boolean hasTwoFactor, Long missedAt, boolean viaMojang) {
         LoginManager loginManager = DirectAuth.getLoginManager();
         LangConfig lang = DirectAuth.getConfig().getLang();
         loginManager.recordLoginResult(player, true);
-        loginManager.setAuthenticated(player, true);
-
-        // [CAMBIO CLAVE] Lógica de Retorno Inteligente
-        boolean restored = DirectAuth.getPositionManager().restorePosition(player);
-        
-        if (!restored) {
-            // Caso: Entró muerto o es nuevo -> Enviar a su punto de reaparición con las reglas de
-            // vanilla (que ya aplican al estar autenticado): el nexo necesita carga y la gasta, y
-            // una cama/nexo que ya no existe manda al spawn del mundo.
-            DimensionTransition respawn = player.findRespawnPositionAndUseSpawnBlock(false, DimensionTransition.DO_NOTHING);
-            if (respawn.missingRespawnBlock()) {
-                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.NO_RESPAWN_BLOCK_AVAILABLE, 0.0F));
-            }
-            Vec3 pos = respawn.pos();
-            player.teleportTo(respawn.newLevel(), pos.x, pos.y, pos.z, respawn.yRot(), respawn.xRot());
-        }
-
-        // Liberar ancla de restricción y resincronizar efectos
-        PlayerRestrictionHandler.release(player);
+        enterGame(player);
 
         player.sendSystemMessage(Component.literal(viaMojang ? lang.msgAutoLogin : lang.msgAuthenticated));
 
